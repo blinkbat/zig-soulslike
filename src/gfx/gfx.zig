@@ -256,10 +256,10 @@ pub const RF_GRAIN = 14;
 // SINGLE SOURCE OF TRUTH — one row per filter in RF_* index order; the menu labels, uniform names, and owner-tuned launch defaults are DERIVED at comptime so they can't drift out of positional lockstep.
 const RetroFilter = struct { name: [:0]const u8, uniform: [:0]const u8, default: f32 };
 const RETRO_FILTERS = [_]RetroFilter{
-    .{ .name = "Pixelate", .uniform = "fPixelate", .default = 0.05 },
-    .{ .name = "Chroma Fringe", .uniform = "fChroma", .default = 0.09 },
-    .{ .name = "Posterize", .uniform = "fPosterize", .default = 0.24 },
-    .{ .name = "Dither", .uniform = "fDither", .default = 0.40 },
+    .{ .name = "Pixelate", .uniform = "fPixelate", .default = 0.20 },
+    .{ .name = "Chroma Fringe", .uniform = "fChroma", .default = 0.20 },
+    .{ .name = "Posterize", .uniform = "fPosterize", .default = 0.40 },
+    .{ .name = "Dither", .uniform = "fDither", .default = 0.56 },
     .{ .name = "Game Boy", .uniform = "fGameBoy", .default = 0.0 },
     .{ .name = "CGA", .uniform = "fCGA", .default = 0.07 },
     .{ .name = "Palette 16", .uniform = "fPalette", .default = 0.07 },

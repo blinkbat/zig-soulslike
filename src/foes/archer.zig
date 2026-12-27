@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const anim = @import("../core/anim.zig");
 const rl = @import("raylib");
@@ -10,7 +11,7 @@ const behave = @import("behave.zig");
 const collision = @import("../core/collision.zig");
 const wf = @import("../world/worldfmt.zig");
 const sfx = @import("../core/audio.zig");
-const art = @import("../props/propart.zig");
+const propart = @import("../props/propart.zig");
 
 const v3 = mathx.v3;
 const rgba = mathx.rgba;
@@ -153,6 +154,7 @@ const STRAFE = [_]behave.Step{
 };
 
 const BUTT_R = 1.7;
+const BOW_EDGE_R = 0.035;
 const BUTT_WIND = 0.36; // over `foe.TELL_MIN`: the stave turns flat and the shoulder cocks before anything lands
 const BUTT_STRIKE = 0.14;
 const BUTT_CD = 2.6;
@@ -731,10 +733,8 @@ pub const Archer = struct {
         self.heroHit = null;
         self.parried = false;
         self.deflect.tick(dt);
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.elapsed += dt;
         self.aimAt = hero;
         self.vit.tick(dt);
@@ -919,7 +919,7 @@ pub const Archer = struct {
 
     fn takeParry(self: *Archer, was: [2]rl.Vector3) void {
         const touching = self.state == .butt and self.t > 0.03 and !self.heroLatch and
-            foe.weaponReaches(was, self.bowEdge(), self.parry.at, foe.hurtReach(0.035, self.scale));
+            foe.weaponReaches(was, self.bowEdge(), self.parry.at, foe.hurtReach(BOW_EDGE_R, self.scale));
         if (!foe.caught(self, foe.hurtReach(BUTT_R, self.scale), self.toImpact(), touching)) return;
         self.buttCd = BUTT_CD;
         self.heroLatch = true;
@@ -995,7 +995,7 @@ pub const Archer = struct {
     fn tryButt(self: *Archer, hero: rl.Vector3, was: [2]rl.Vector3) void {
         if (self.heroLatch) return;
         if (!foe.inFront(self.pos, self.facing, hero, foe.hurtReach(BUTT_R, self.scale), BUTT_FRONT_DOT)) return;
-        if (!foe.weaponReaches(was, self.bowEdge(), hero, foe.hurtReach(0.035, self.scale))) return;
+        if (!foe.weaponReaches(was, self.bowEdge(), hero, foe.hurtReach(BOW_EDGE_R, self.scale))) return;
         foe.bill(self, BUTT_HIT);
         sfx.world(.bone_hurt, self.pos);
     }
@@ -1109,7 +1109,7 @@ pub const Archer = struct {
         }, facingDeg, self.pos);
 
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         }
         self.poseUpper(&wx, dk, stunAmt, dead, prot);
         self.poseAim(&wx, fs);
@@ -1194,7 +1194,7 @@ pub const Archer = struct {
         setLocal(wx, SKULL, rest, mul3(
             rx(6.0 + 4.0 * pull + 20.0 * dk - 30.0 * stun),
             ry(self.headScan + 8.0 * pull),
-            rz(wonk + 9.0 * dr + 14.0 * dk - 1.4 * swyLag - 1.2 * heromod.armSwing(self.phase - 0.08) * gait),
+            rz(wonk + 4.5 * idleAmt * (1 - pull) * art.glance(self.elapsed * 0.68, self.seed) + 9.0 * dr + 14.0 * dk - 1.4 * swyLag - 1.2 * heromod.armSwing(self.phase - 0.08) * gait),
         ));
 
         if (dead) {
@@ -1320,7 +1320,7 @@ fn skeletonMeshes(quiver: bool) [N]rl.Mesh {
     mesh[SPINE] = lumbarMesh();
     mesh[CHEST] = ribcageMesh(quiver);
     mesh[NECK] = neckMesh();
-    mesh[SKULL] = skullMesh();
+    mesh[SKULL] = skullMesh(quiver);
     mesh[HIPL] = femurMesh(101);
     mesh[KNEEL] = tibiaMesh(102);
     mesh[ANKL] = footMesh(1.0, 103);
@@ -1350,7 +1350,7 @@ fn bone(b: *Builder, rng: *mathx.Rng, a: rl.Vector3, e: rl.Vector3, r: f32, col:
 }
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addBlob(v3(0, -0.005 * H, -0.030 * H), v3(0.039 * H, 0.052 * H, 0.029 * H), 7, 11, BONE_DK);
     for ([_]f32{ -1, 1 }) |side| {
@@ -1365,21 +1365,25 @@ fn pelvisMesh() rl.Mesh {
 }
 
 fn lumbarMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
-    var rng = mathx.Rng.init(2203);
-    var i: i32 = 0;
-    while (i < 4) : (i += 1) {
-        const y = 0.01 * H + @as(f32, @floatFromInt(i)) * 0.032 * H;
-        const ox = rng.range(-0.006, 0.006) * H;
-        b.addCube(v3(ox, y, -0.02 * H), v3(0.055 * H, 0.021 * H, 0.05 * H), if (@mod(i, 2) == 0) BONE else STAIN);
-        b.addCube(v3(ox, y, -0.052 * H), v3(0.028 * H, 0.014 * H, 0.032 * H), BONE_DK);
+    const base = REST[ROOT].y - REST[SPINE].y;
+    const top = REST[CHEST].y - REST[SPINE].y - 0.056 * H;
+    const sacrum = v3(0, base, -0.024 * H);
+    const thorax = v3(0, top, -0.065 * H);
+    b.addCapsule(sacrum, thorax, 0.017 * H, 0.014 * H, 9, BONE_DK);
+    for (0..6) |i| {
+        const t = (@as(f32, @floatFromInt(i)) + 0.5) / 6.0;
+        const p = mathx.lerpV(sacrum, thorax, t);
+        const w = (0.031 - 0.009 * t) * H;
+        b.addBlob(p, v3(w, 0.013 * H, w * 0.87), 6, 10, if (i == 2) STAIN else BONE);
+        b.addCapsule(p, v3(p.x, p.y - 0.008 * H, p.z - 1.5 * w), 0.012 * H, 0.006 * H, 7, BONE_DK);
     }
     return b.toMesh();
 }
 
 fn ribcageMesh(quiver: bool) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addCapsule(v3(0, -0.066 * H, -0.065 * H), v3(0, 0.105 * H, -0.068 * H), 0.026 * H, 0.023 * H, 9, BONE_DK);
     b.addCapsule(v3(0, -0.031 * H, 0.078 * H), v3(0, 0.088 * H, 0.073 * H), 0.015 * H, 0.020 * H, 9, BONE_LT);
@@ -1437,7 +1441,7 @@ fn ribcageMesh(quiver: bool) rl.Mesh {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addCylinder(v3(0, 0, 0), v3(0, 0.070 * H, 0), 0.026 * H, 0.024 * H, 7, BONE_DK);
     b.addCube(v3(0, 0.020 * H, 0), v3(0.032 * H, 0.018 * H, 0.032 * H), BONE);
@@ -1445,14 +1449,22 @@ fn neckMesh() rl.Mesh {
     return b.toMesh();
 }
 
-fn skullMesh() rl.Mesh {
-    var b = Builder.init();
+fn skullMesh(quiver: bool) rl.Mesh {
+    var b = Builder.figure();
     b.setMat(.plain);
-    // Head joint ~0.885 H (chin line); cranium lands ~1.0 H.
+    if (quiver) {
+        b.setMat(.cloth);
+        const dye = rgba(12, 35, 39, 255);
+        art.mottled(&b, v3(0, 0.084 * H, -0.019 * H), v3(0.081 * H, 0.065 * H, 0.084 * H), 10, 18, rgba(5, 12, 16, 255), dye, 6);
+        art.ruff(&b, v3(0, 0.086 * H, -0.046 * H), 0.053 * H, 0.038 * H, dye, rgba(38, 65, 61, 255), .{ .count = 13, .seed = 192, .reach = 0.043 * H, .fall = 0.13 * H, .width = 0.029 * H, .sweep = 0.6 });
+        b.setMat(.plain);
+    }
     b.addBlob(v3(0, 0.058 * H, -0.004 * H), v3(0.072 * H, 0.062 * H, 0.071 * H), 9, 14, BONE);
     b.addBlob(v3(0, 0.042 * H, -0.034 * H), v3(0.062 * H, 0.050 * H, 0.052 * H), 7, 12, BONE);
     b.addBlob(v3(0.020 * H, 0.102 * H, 0.008 * H), v3(0.010 * H, 0.019 * H, 0.055 * H), 5, 9, STAIN);
-    b.addCapsule(v3(-0.055 * H, 0.074 * H, 0.056 * H), v3(0.057 * H, 0.076 * H, 0.056 * H), 0.016 * H, 0.015 * H, 9, BONE_LT);
+    for ([_]f32{ -1, 1 }) |side| {
+        b.addCapsule(v3(side * 0.006 * H, 0.060 * H, 0.066 * H), v3(side * 0.055 * H, 0.081 * H, 0.051 * H), 0.011 * H, 0.016 * H, 9, BONE_LT);
+    }
     b.addBlob(v3(0.042 * H, 0.048 * H, 0.062 * H), v3(0.027 * H, 0.024 * H, 0.015 * H), 6, 10, SOCKET);
     b.addBlob(v3(-0.040 * H, 0.046 * H, 0.061 * H), v3(0.024 * H, 0.021 * H, 0.014 * H), 6, 10, SOCKET);
     b.addBlob(v3(0, 0.028 * H, 0.064 * H), v3(0.013 * H, 0.022 * H, 0.013 * H), 5, 9, SOCKET);
@@ -1475,7 +1487,7 @@ fn skullMesh() rl.Mesh {
 }
 
 fn femurMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     var rng = mathx.Rng.init(seed);
     bone(&b, &rng, v3(0, 0, 0), v3(0, -SEG_THIGH * H, 0), 0.024 * H, if (rng.float() < 0.4) STAIN else BONE);
@@ -1483,7 +1495,7 @@ fn femurMesh(seed: u64) rl.Mesh {
 }
 
 fn tibiaMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     var rng = mathx.Rng.init(seed);
     bone(&b, &rng, v3(0, 0, 0), v3(0, -SEG_SHANK * H, 0), 0.020 * H, BONE);
@@ -1493,7 +1505,7 @@ fn tibiaMesh(seed: u64) rl.Mesh {
 
 /// PUBLIC because `solePatches` is measured off it — the necromancer replaces every other bone with robe and needs this one.
 pub fn footMesh(side: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     var rng = mathx.Rng.init(seed);
     const ay = 0.039 * H;
@@ -1507,7 +1519,7 @@ pub fn footMesh(side: f32, seed: u64) rl.Mesh {
 }
 
 fn humerusMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     var rng = mathx.Rng.init(seed);
     bone(&b, &rng, v3(0, 0, 0), v3(0, -SEG_UPARM * H, 0), 0.020 * H, if (rng.float() < 0.3) STAIN else BONE);
@@ -1515,7 +1527,7 @@ fn humerusMesh(seed: u64) rl.Mesh {
 }
 
 fn forearmMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     var rng = mathx.Rng.init(seed);
     bone(&b, &rng, v3(0.008 * H, 0, 0), v3(0.008 * H, -SEG_FOREARM * H, 0), 0.013 * H, BONE);
@@ -1524,7 +1536,7 @@ fn forearmMesh(seed: u64) rl.Mesh {
 }
 
 fn handMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     var rng = mathx.Rng.init(seed);
     b.addCube(v3(0, -0.03 * H, 0.005 * H), v3(0.034 * H, 0.048 * H, 0.028 * H), BONE_DK);
@@ -1536,7 +1548,7 @@ fn handMesh(seed: u64) rl.Mesh {
 }
 
 pub fn bowMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     const fy = BOW_FY;
     const fz = BOW_FZ;
     b.setMat(.leather);
@@ -1565,7 +1577,7 @@ pub fn bowMesh() rl.Mesh {
 }
 
 pub fn stringMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addCylinder(v3(0, 0, 0), v3(0, 0, 1), 0.0032 * H, 0.0032 * H, 4, STRINGCOL);
     return b.toMesh();
@@ -1573,7 +1585,7 @@ pub fn stringMesh() rl.Mesh {
 
 // The nocked arrow — tail AT the origin (it rides the string nock), head out +Z, ~0.72 long, matching the loosed projectile's gauge so the hand-off is seamless.
 pub fn nockArrowMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.wood);
     b.addCylinder(v3(0, 0, 0.01), v3(0, 0, 0.63), 0.00825, 0.00825, 5, ARROW_SHAFT);
     b.setMat(.steel);
@@ -1586,7 +1598,7 @@ pub fn nockArrowMesh() rl.Mesh {
 }
 
 pub fn arrowMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     // Authored along +Z (the flight axis); game.zig orients it to the velocity. ~0.74 m long.
     b.setMat(.wood);
     b.addCylinder(v3(0, 0, -0.3525), v3(0, 0, 0.285), 0.0128, 0.0113, 5, ARROW_SHAFT);
@@ -1601,7 +1613,7 @@ pub fn arrowMesh(shader: rl.Shader) rl.Model {
 
 const FIRE_TONGUES = 7;
 pub fn crockMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xC70C);
     const clay = rgba(96, 62, 40, 255);
     const clayDk = rgba(64, 42, 28, 255);
@@ -1615,7 +1627,7 @@ pub fn crockMesh(shader: rl.Shader) rl.Model {
 }
 
 pub fn powderMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x9A5D);
     const paper = rgba(206, 192, 156, 255);
     const paperDk = rgba(168, 152, 118, 255);
@@ -1642,7 +1654,7 @@ pub fn powderMesh(shader: rl.Shader) rl.Model {
 }
 
 pub fn fireArrowMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(80421);
     b.setMat(.wood);
     b.addCylinder(v3(0, 0, -0.3525), v3(0, 0, 0.285), 0.0128, 0.0113, 5, PITCH_SHAFT);
@@ -1650,8 +1662,8 @@ pub fn fireArrowMesh(shader: rl.Shader) rl.Model {
     b.addCylinder(v3(0, 0, 0.285), v3(0, 0, 0.39), 0.0255, 0.001, 5, HEAT_IRON);
     b.setMat(.flame);
     b.setAnimY(0);
-    b.addBlob(v3(0, 0, 0.243), v3(0.030, 0.030, 0.055), 3, 9, art.COAL);
-    b.addBlob(v3(0, 0, 0.207), v3(0.020, 0.020, 0.038), 3, 8, art.FLAME_CORE);
+    b.addBlob(v3(0, 0, 0.243), v3(0.030, 0.030, 0.055), 3, 9, propart.COAL);
+    b.addBlob(v3(0, 0, 0.207), v3(0.020, 0.020, 0.038), 3, 8, propart.FLAME_CORE);
     var t: i32 = 0;
     while (t < FIRE_TONGUES) : (t += 1) {
         const a = rng.angle();
@@ -1664,14 +1676,14 @@ pub fn fireArrowMesh(shader: rl.Shader) rl.Model {
         const z0 = 0.255 - rng.range(0, 0.03);
         const mx = x0 + mathx.cosf(a) * splay;
         const my = y0 + mathx.sinf(a) * splay;
-        b.addCapsule(v3(x0, y0, z0), v3(mx, my, z0 - len * 0.55), w, w * 0.80, 7, if (t == 0) art.FLAME_MID else if (rng.float() < 0.55) art.FLAME_MID else art.FLAME_TIP);
+        b.addCapsule(v3(x0, y0, z0), v3(mx, my, z0 - len * 0.55), w, w * 0.80, 7, if (t == 0) propart.FLAME_MID else if (rng.float() < 0.55) propart.FLAME_MID else propart.FLAME_TIP);
         b.addCapsule(
             v3(mx, my, z0 - len * 0.52),
             v3(mx + mathx.cosf(a) * splay * 1.6 + rng.signed() * 0.008, my + mathx.sinf(a) * splay * 1.6 + rng.signed() * 0.008, z0 - len),
             w * 0.78,
             w * 0.22,
             6,
-            art.FLAME_TIP,
+            propart.FLAME_TIP,
         );
     }
     b.setMat(.cloth);
@@ -2142,7 +2154,7 @@ test "archer jab only damages swept wood and a parry wins its impact frame" {
                 _ = a.update(1 / hz, target, 200, .{});
                 if (a.heroHit != null) {
                     hits += 1;
-                    try std.testing.expect(foe.weaponReaches(old, a.bowEdge(), target, foe.hurtReach(0.035, a.scale)));
+                    try std.testing.expect(foe.weaponReaches(old, a.bowEdge(), target, foe.hurtReach(BOW_EDGE_R, a.scale)));
                 }
             }
             try std.testing.expectEqual(@as(usize, if (case == 0) 1 else 0), hits);

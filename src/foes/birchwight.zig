@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -64,7 +65,7 @@ const LENTICEL = rgba(38, 36, 32, 255);
 const HEARTWOOD = rgba(58, 46, 34, 255);
 const ROT = rgba(42, 40, 30, 255);
 const KNOTHOLE = rgba(14, 13, 11, 255);
-const EMBER_EYE = rgba(232, 128, 40, 255);
+const EMBER_EYE = rgba(232, 118, 21, 82);
 
 pub var AGGRO_R: f32 = 13.0;
 const HOME_R: f32 = 2.6;
@@ -321,10 +322,8 @@ pub const Wight = struct {
         self.deflect.tick(dt);
         self.justDied = false;
         self.justCaught = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -539,7 +538,7 @@ pub const Wight = struct {
             .lift = sink,
         }, facingDeg, self.pos);
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
             heromod.deadLegs(&wx, self.rest, dk);
         }
@@ -557,7 +556,7 @@ pub const Wight = struct {
         setLocal(wx, SPINE, rest, mul3(rx(waist * 0.40), ry(-0.25 * prot), rz(lean * 0.4 + creak * 0.5 - 0.3 * lumber)));
         setLocal(wx, CHEST, rest, mul3(rx(waist * 0.60), ry(-0.4 * prot), rz(lean * 0.3 + creak * 0.4 - 0.2 * lumber)));
         setLocal(wx, NECK, rest, rx(-6.0 * bough + 5.0 * dk - 4.0 * stun));
-        setLocal(wx, CROWN, rest, mul3(rx(-12.0 * bough + 10.0 * dk - 20.0 * stun), ry(-0.3 * prot), rz(lean + creak)));
+        setLocal(wx, CROWN, rest, mul3(rx(-12.0 * bough + 10.0 * dk - 20.0 * stun), ry(-0.3 * prot), rz(lean + creak + 5 * art.glance(self.elapsed * 0.48, self.seed) * (1 - dk))));
 
         const armStun = -34.0 * stun;
         const swing = -7.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -686,14 +685,16 @@ fn buildBones() [N]rl.Mesh {
     return mesh;
 }
 
-fn lenticels(b: *Builder, rng: *mathx.Rng, len: f32, r: f32, n: u32) void {
+fn lenticels(b: *Builder, rng: *mathx.Rng, len: f32, rTop: f32, rBot: f32, n: u32) void {
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const y = -len * H * rng.range(0.08, 0.94);
+        const t = rng.range(0.08, 0.94);
+        const y = -len * H * t;
+        const r = mathx.lerpF(rTop, rBot, t);
         const a = rng.angle();
-        const w = rng.range(0.30, 0.70) * r * H;
-        const cx = mathx.cosf(a) * r * H * 0.93;
-        const cz = mathx.sinf(a) * r * H * 0.93;
+        const w = rng.range(0.22, 0.52) * r * H;
+        const cx = mathx.cosf(a) * r * H * 0.978;
+        const cz = mathx.sinf(a) * r * H * 0.978;
         b.addCapsule(
             v3(cx - mathx.sinf(a) * w, y, cz + mathx.cosf(a) * w),
             v3(cx + mathx.sinf(a) * w, y + rng.range(-0.002, 0.002) * H, cz - mathx.cosf(a) * w),
@@ -706,17 +707,17 @@ fn lenticels(b: *Builder, rng: *mathx.Rng, len: f32, r: f32, n: u32) void {
 }
 
 fn boleMesh(rTop: f32, rBot: f32, len: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(0, -len * H, 0), rTop * H, rBot * H, 10, BARK);
     b.setMat(.plain);
-    lenticels(&b, &rng, len, rBot, 11);
+    lenticels(&b, &rng, len, rTop, rBot, 16);
     return b.toMesh();
 }
 
 fn trunkMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x8102);
     b.setMat(.skin);
     inline for (.{ -1.0, 1.0 }) |side| {
@@ -727,44 +728,60 @@ fn trunkMesh() rl.Mesh {
     b.setMat(.plain);
     b.addCapsule(v3(0, -0.006 * H, 0.062 * H), v3(0, 0.058 * H, 0.058 * H), 0.030 * H, 0.024 * H, 7, HEARTWOOD);
     b.addBlob(v3(0, 0.026 * H, 0.076 * H), v3(0.020 * H, 0.024 * H, 0.012 * H), 6, 5, KNOTHOLE);
-    lenticels(&b, &rng, 0.078, 0.086, 15);
+    lenticels(&b, &rng, -0.078, 0.082, 0.092, 18);
     return b.toMesh();
 }
 
 fn crownMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x8C0E);
     b.setMat(.skin);
     b.addCapsule(v3(0, -0.010 * H, 0), v3(0, 0.030 * H, 0), 0.034 * H, 0.030 * H, 8, BARK);
     var i: u32 = 0;
     while (i < 9) : (i += 1) {
         const a = rng.angle();
-        const up = rng.range(0.045, 0.098) * H;
-        const out = rng.range(0.028, 0.072) * H;
+        const up = rng.range(0.073, 0.156) * H;
+        const out = rng.range(0.076, 0.166) * H;
         const elbow = v3(mathx.cosf(a) * out * 0.58, 0.022 * H + up, mathx.sinf(a) * out * 0.58);
         const tip = v3(mathx.cosf(a + 0.2) * out, 0.022 * H + up * 0.56, mathx.sinf(a + 0.2) * out);
         b.addCapsule(v3(0, 0.022 * H, 0), elbow, 0.009 * H, 0.006 * H, 7, ROT);
         b.addCapsule(elbow, tip, 0.006 * H, 0.0045 * H, 7, ROT);
+        if (i % 3 != 0) {
+            const fork = mathx.lerpV(elbow, tip, 0.53);
+            const leaf = v3(tip.x * 1.24, tip.y - 0.068 * H, tip.z * 1.16);
+            art.plume(&b, fork, tip, leaf, v3(-mathx.sinf(a) * 0.020 * H, 0, mathx.cosf(a) * 0.020 * H), ROT, rgba(105, 76, 14, 255));
+        }
         b.addBlob(tip, v3(0.0045 * H, 0.004 * H, 0.0045 * H), 6, 5, HEARTWOOD);
     }
     b.setMat(.plain);
-    b.addBlob(v3(0.012 * H, 0.030 * H, 0.026 * H), v3(0.011 * H, 0.010 * H, 0.009 * H), 5, 5, EMBER_EYE);
+    art.mottled(&b, v3(0, 0.019 * H, 0.052 * H), v3(0.056 * H, 0.074 * H, 0.046 * H), 10, 15, ROT, BARK_LT, 6);
+    b.addBlob(v3(0.003 * H, 0.018 * H, 0.087 * H), v3(0.038 * H, 0.050 * H, 0.019 * H), 9, 13, HEARTWOOD);
+    b.addBlob(v3(0.002 * H, 0.019 * H, 0.094 * H), v3(0.031 * H, 0.038 * H, 0.016 * H), 9, 13, KNOTHOLE);
+    b.addBlob(v3(0.003 * H, 0.018 * H, 0.108 * H), v3(0.011 * H, 0.023 * H, 0.009 * H), 7, 10, EMBER_EYE);
+    for ([_]f32{ -1, 1 }) |side| {
+        const base = v3(side * 0.018 * H, 0.051 * H, 0.077 * H);
+        const fork = v3(side * 0.051 * H, (0.094 + side * 0.016) * H, 0.063 * H);
+        const end = v3(side * 0.095 * H, 0.146 * H, 0.024 * H);
+        b.addCapsule(base, fork, 0.018 * H, 0.011 * H, 9, BARK);
+        b.addCapsule(fork, end, 0.011 * H, 0.006 * H, 8, BARK);
+        art.plume(&b, fork, v3(side * 0.124 * H, 0.105 * H, 0.031 * H), v3(side * 0.126 * H, 0.011 * H, 0.052 * H), v3(0.021 * H, 0, 0.014 * H), ROT, rgba(121, 54, 9, 255));
+    }
     return b.toMesh();
 }
 
 fn limbMesh(side: f32, len: f32, rTop: f32, rBot: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.008 * H, -len * H, 0), rTop * H, rBot * H, 8, BARK);
     b.addBlob(v3(0, 0.004 * H, 0), v3(rTop * 1.16 * H, rTop * 1.05 * H, rTop * 1.16 * H), 7, 5, BARK);
     b.setMat(.plain);
-    lenticels(&b, &rng, len, rBot, 8);
+    lenticels(&b, &rng, len, rTop, rBot, 13);
     return b.toMesh();
 }
 
 fn rootFootMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x800F);
     b.setMat(.skin);
     b.addBlob(v3(0, 0.006 * H, 0.010 * H), v3(0.044 * H, 0.026 * H, 0.052 * H), 7, 5, ROT);
@@ -784,7 +801,7 @@ fn rootFootMesh(side: f32) rl.Mesh {
 }
 
 fn twigMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     var i: i32 = 0;
     while (i < 4) : (i += 1) {

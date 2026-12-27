@@ -143,7 +143,7 @@ pub const Runtime = struct {
             .elapsed => c.cmp.holdsF(self.elapsed, c.r),
             .region => wf.inRect(w.heroPos.x, w.heroPos.z, c.x, c.z, c.x1, c.z1),
             .near => c.slot < w.npcs.len and mathx.dist2XZ(w.npcs[c.slot], w.heroPos) <= c.r * c.r,
-            .talked => c.slot < wf.MAX_DIALOGS and self.talked[c.slot],
+            .talked => c.ref.len != 0 and c.slot < wf.MAX_DIALOGS and self.talked[c.slot],
             .deaths => c.cmp.holds(self.deaths[@intFromEnum(c.foe)], c.n),
             .alive => c.cmp.holds(w.alive[@intFromEnum(c.foe)], c.n),
         };
@@ -159,6 +159,10 @@ pub const Runtime = struct {
         while (self.actAt[ti] < t.nacts) {
             const a = &t.acts[self.actAt[ti]];
             if (a.kind == .dialog) {
+                if (a.ref.len == 0) {
+                    self.actAt[ti] += 1;
+                    continue;
+                }
                 if (busy) return null;
                 self.actAt[ti] += 1;
                 self.inDialog[ti] = true;
@@ -192,7 +196,7 @@ pub const Runtime = struct {
         switch (a.kind) {
             .dialog, .wait, .preserve => {},
             .shop, .smithy => self.wantCounter = a.kind,
-            .text => self.say(m.spanText(a.line)),
+            .text => if (wf.writable(m, a)) self.say(m.spanText(a.line)),
             .flag => if (a.slot < wf.MAX_FLAGS) {
                 self.flags[a.slot] = switch (a.setop) {
                     .off => false,
@@ -346,6 +350,30 @@ test "a dialog action holds its own list until the conversation closes" {
     _ = rt.tick(m, .{}, 1.0 / 60.0, false);
     try std.testing.expect(rt.flags[done]);
     try std.testing.expect(rt.tick(m, .{}, 1.0 / 60.0, false) == null);
+}
+
+test "a playtest leaves an unpicked conversation unbound even with a dialog in slot zero" {
+    const m = try testMap(std.testing.allocator, HEAD ++
+        \\dlg: first
+        \\  node: root
+        \\  say: Hi.
+        \\trig: talk
+        \\  when: always
+        \\  do: preserve
+        \\  do: flag done=1
+    );
+    defer std.testing.allocator.destroy(m);
+    m.trigs[0].acts[0] = .{ .kind = .dialog };
+    try std.testing.expectEqual(@as(usize, 0), wf.dialogUsers(m, 0));
+    var rt = Runtime{};
+    rt.arm(m);
+    rt.finished(0);
+    rt.say("hello");
+    rt.apply(m, &.{ .kind = .text, .line = try m.addText("   ") });
+    try std.testing.expectEqualStrings("hello", rt.bannerText());
+    try std.testing.expect(!rt.holds(&.{ .kind = .talked }, .{}));
+    try std.testing.expect(rt.tick(m, .{}, 1.0 / 60.0, false) == null);
+    try std.testing.expect(rt.flags[m.findFlag("done").?]);
 }
 
 test "a busy screen defers the dialog rather than dropping it" {

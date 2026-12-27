@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -77,10 +78,10 @@ fn rollEase(u: f32) f32 {
 /// DEGREES THE POINT LEADS FORWARD OF PLUMB, MEASURED ON THIS FILE'S OWN CARRY TEST — never reasoned from the matrix convention (AGENTS.md). Swept in 30-degree steps: 0 -> lead 0.99 pitch 7, 60 -> 0.40/63, 180 -> -0.99/-7, 300 -> 0.59/-50. 350 is that sweep's couched corner.
 const TRIDENT_TILT: f32 = 350.0;
 
-const SCALE = rgba(52, 66, 58, 255);
+const SCALE = rgba(23, 51, 46, 255);
 const SCALE_LT = rgba(78, 96, 82, 255);
-const SCALE_DK = rgba(28, 38, 34, 255);
-const BELLY = rgba(122, 126, 106, 255);
+const SCALE_DK = rgba(7, 21, 24, 255);
+const BELLY = rgba(83, 94, 67, 255);
 const FIN = rgba(96, 112, 108, 220);
 const FIN_DK = rgba(46, 58, 56, 230);
 const EYE = rgba(214, 206, 92, 255);
@@ -467,10 +468,8 @@ pub const Fishman = struct {
         self.rang = false;
         self.snared = 0;
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -760,7 +759,7 @@ pub const Fishman = struct {
             .lift = sink,
         }, facingDeg, self.pos);
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
             heromod.deadLegs(&wx, self.rest, dk);
         }
@@ -803,7 +802,7 @@ pub const Fishman = struct {
         setLocal(wx, NECK, rest, rx(-8.0 * act + 6.0 * dk - 5.0 * stun));
         setLocal(wx, SKULL, rest, mul3(
             rx(-12.0 * act + 12.0 * dk - 22.0 * stun + 2.0 * gulp - (if (self.state == .rite) 26.0 * self.motion.drive else 0)),
-            ry(-0.4 * prot - twist * 0.2),
+            ry(-0.4 * prot - twist * 0.2 + (1 - dk) * (1 - act) * 8 * art.glance(self.elapsed * 0.96, self.seed)),
             rz(wonk),
         ));
 
@@ -878,7 +877,7 @@ pub const Shoal = struct {
 
     fn hurt(self: *const Shoal) bool {
         for (self.liveConst()) |*f| {
-            if (!foe.corporeal(f)) continue;
+            if (!foe.present(f)) continue;
             if (f.vit.hpFrac() < RITE_SLACK) return true;
         }
         return false;
@@ -911,7 +910,7 @@ pub const Shoal = struct {
 
     fn mend(self: *Shoal, from: rl.Vector3) void {
         for (self.live()) |*f| {
-            if (!foe.corporeal(f)) continue;
+            if (!foe.present(f)) continue;
             if (mathx.distXZ(from, f.pos) > RITE_RANGE) continue;
             _ = f.vit.heal(f.vit.hpMax * RITE_HEAL_FRAC);
         }
@@ -972,7 +971,7 @@ fn fatOf(role: Role) f32 {
 }
 
 fn pelvisMesh(role: Role) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
 
     const fat = fatOf(role);
     b.setMat(.skin);
@@ -992,7 +991,7 @@ fn pelvisMesh(role: Role) rl.Mesh {
 }
 
 fn lumbarMesh(role: Role) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB311 + @as(u64, @intFromEnum(role)));
     const fat = fatOf(role);
     b.setMat(.skin);
@@ -1011,12 +1010,12 @@ fn lumbarMesh(role: Role) rl.Mesh {
 }
 
 fn chestMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     inline for (.{ -1.0, 1.0 }) |side| {
         b.addCapsule(v3(side * 0.042 * H, 0.058 * H, 0), v3(side * SHOULDER_HALF * H, 0.058 * H, 0), 0.042 * H, 0.034 * H, 12, SCALE);
     }
-    b.addBlob(v3(0, 0.040 * H, 0), v3(0.104 * H, 0.082 * H, 0.082 * H), 10, 7, SCALE);
+    art.mottled(&b, v3(0, 0.040 * H, 0), v3(0.108 * H, 0.085 * H, 0.083 * H), 12, 19, SCALE, SCALE_LT, 6);
     b.addBlob(v3(0, -0.004 * H, 0.020 * H), v3(0.086 * H, 0.052 * H, 0.062 * H), 9, 6, BELLY);
     b.addBlob(v3(0, 0.086 * H, -0.008 * H), v3(0.090 * H, 0.034 * H, 0.076 * H), 8, 6, SCALE_DK);
     b.setMat(.plain);
@@ -1037,7 +1036,7 @@ fn chestMesh() rl.Mesh {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(0, 0.042 * H, -0.004 * H), 0.030 * H, 0.032 * H, 7, SCALE);
     b.setMat(.plain);
@@ -1052,15 +1051,28 @@ fn neckMesh() rl.Mesh {
 }
 
 fn headMesh(role: Role) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
-    b.addBlob(v3(0, 0.014 * H, 0.014 * H), v3(0.046 * H, 0.048 * H, 0.058 * H), 9, 7, SCALE);
+    art.mottled(&b, v3(0, 0.014 * H, 0.014 * H), v3(0.053 * H, 0.049 * H, 0.060 * H), 11, 18, SCALE, SCALE_LT, 7);
+    const edge = switch (role) {
+        .spearman => rgba(149, 55, 19, 255),
+        .netter => rgba(39, 125, 112, 255),
+        .shaman => rgba(166, 134, 65, 255),
+    };
+    for ([_]f32{ -1, 1 }) |s| {
+        for (0..5) |i| {
+            const f = @as(f32, @floatFromInt(i)) / 4;
+            const end = v3(s * (0.104 - 0.034 * f) * H, (-0.047 + 0.158 * f) * H, (-0.074 - 0.025 * f) * H);
+            art.plume(&b, v3(s * 0.031 * H, 0.015 * H, 0.014 * H), v3(s * 0.070 * H, (0.072 * f - 0.015) * H, -0.034 * H), end, v3(s * 0.006 * H, 0.017 * H, 0.005 * H), SCALE_DK, edge);
+        }
+        b.addCapsule(v3(s * 0.047 * H, 0.012 * H, 0.022 * H), v3(s * 0.042 * H, -0.014 * H, -0.004 * H), 0.006 * H, 0.004 * H, 7, GILL);
+    }
     b.addBlob(v3(0, -0.010 * H, 0.044 * H), v3(0.034 * H, 0.026 * H, 0.036 * H), 7, 5, BELLY);
     b.setMat(.plain);
-    b.addBlob(v3(0.030 * H, 0.026 * H, 0.024 * H), v3(0.017 * H, 0.017 * H, 0.015 * H), 6, 5, EYE);
-    b.addBlob(v3(-0.030 * H, 0.026 * H, 0.024 * H), v3(0.017 * H, 0.017 * H, 0.015 * H), 6, 5, EYE);
-    b.addBlob(v3(0.034 * H, 0.028 * H, 0.028 * H), v3(0.008 * H, 0.008 * H, 0.007 * H), 5, 4, EYE_RIM);
-    b.addBlob(v3(-0.034 * H, 0.028 * H, 0.028 * H), v3(0.008 * H, 0.008 * H, 0.007 * H), 5, 4, EYE_RIM);
+    b.addBlob(v3(0.039 * H, 0.030 * H, 0.044 * H), v3(0.017 * H, 0.017 * H, 0.015 * H), 6, 5, EYE);
+    b.addBlob(v3(-0.039 * H, 0.030 * H, 0.044 * H), v3(0.017 * H, 0.017 * H, 0.015 * H), 6, 5, EYE);
+    b.addBlob(v3(0.043 * H, 0.031 * H, 0.056 * H), v3(0.008 * H, 0.008 * H, 0.007 * H), 5, 4, EYE_RIM);
+    b.addBlob(v3(-0.043 * H, 0.031 * H, 0.056 * H), v3(0.008 * H, 0.008 * H, 0.007 * H), 5, 4, EYE_RIM);
     switch (role) {
         .spearman => {},
         .netter => {
@@ -1097,18 +1109,20 @@ fn headMesh(role: Role) rl.Mesh {
 }
 
 fn thighMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     const len = heromod.SEG_THIGH * H;
+    b.addBlob(v3(side * 0.01 * H, -len * 0.40, 0.007 * H), v3(0.046 * H, 0.105 * H, 0.048 * H), 10, 13, SCALE);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.008 * H, -len, 0), 0.040 * H, 0.030 * H, 8, SCALE);
     b.addBlob(v3(0, 0.004 * H, 0), v3(0.045 * H, 0.042 * H, 0.044 * H), 7, 5, SCALE);
     return b.toMesh();
 }
 
 fn shinMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     const len = heromod.SEG_SHANK * H;
+    art.mottled(&b, v3(0, -len * 0.38, -0.014 * H), v3(0.035 * H, len * 0.39, 0.038 * H), 7, 11, SCALE_DK, SCALE, 5);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.004 * H, -len, 0.004 * H), 0.030 * H, 0.020 * H, 8, SCALE_DK);
     b.addBlob(v3(0, 0.002 * H, 0), v3(0.034 * H, 0.032 * H, 0.034 * H), 6, 5, SCALE);
     b.setMat(.plain);
@@ -1117,31 +1131,34 @@ fn shinMesh(side: f32) rl.Mesh {
 }
 
 fn footMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
-    b.addCapsule(v3(0, 0.004 * H, -0.030 * H), v3(side * 0.008 * H, -0.004 * H, 0.100 * H), 0.028 * H, 0.020 * H, 7, SCALE_DK);
-    b.setMat(.plain);
-    var i: i32 = 0;
-    while (i < 3) : (i += 1) {
-        const f = @as(f32, @floatFromInt(i)) - 1.0;
-        b.addBlob(v3(side * f * 0.026 * H, -0.006 * H, 0.110 * H), v3(0.014 * H, 0.005 * H, 0.026 * H), 5, 4, FIN);
+    art.mottled(&b, v3(0, 0.002 * H, 0.046 * H), v3(0.037 * H, 0.032 * H, 0.092 * H), 7, 13, SCALE_DK, SCALE, 6);
+    b.addBlob(v3(0, -0.015 * H, 0.108 * H), v3(0.055 * H, 0.014 * H, 0.048 * H), 6, 13, FIN_DK);
+    for ([_]f32{ -1, 0, 1 }) |toe| {
+        const root = v3(side * toe * 0.022 * H, -0.009 * H, 0.080 * H);
+        const tip = v3(side * toe * 0.052 * H, -0.020 * H, (0.183 - 0.020 * @abs(toe) - 0.006 * toe) * H);
+        b.addCapsule(root, tip, 0.016 * H, 0.009 * H, 8, SCALE);
+        b.addBlob(tip, v3(0.010 * H, 0.008 * H, 0.013 * H), 5, 8, FIN);
     }
     return b.toMesh();
 }
 
 fn upperArmMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     const len = heromod.SEG_UPARM * H;
+    art.mottled(&b, v3(0, -len * 0.38, 0.009 * H), v3(0.034 * H, len * 0.39, 0.037 * H), 7, 11, SCALE_DK, SCALE, 5);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.010 * H, -len, 0), 0.030 * H, 0.022 * H, 7, SCALE);
     b.addBlob(v3(0, 0.004 * H, 0), v3(0.034 * H, 0.032 * H, 0.034 * H), 6, 5, SCALE);
     return b.toMesh();
 }
 
 fn forearmMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     const len = heromod.SEG_FOREARM * H;
+    art.mottled(&b, v3(0, -len * 0.38, -0.005 * H), v3(0.028 * H, len * 0.39, 0.030 * H), 7, 11, SCALE_DK, SCALE, 5);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.008 * H, -len, 0), 0.023 * H, 0.016 * H, 7, SCALE_LT);
     b.addBlob(v3(0, 0.002 * H, 0), v3(0.026 * H, 0.025 * H, 0.026 * H), 6, 5, SCALE);
     b.setMat(.plain);
@@ -1150,16 +1167,21 @@ fn forearmMesh(side: f32) rl.Mesh {
 }
 
 fn handMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, -0.016 * H, 0.004 * H), v3(0.020 * H, 0.022 * H, 0.018 * H), 6, 5, SCALE_LT);
     b.setMat(.plain);
-    b.addBlob(v3(side * 0.006 * H, -0.034 * H, 0.010 * H), v3(0.019 * H, 0.014 * H, 0.016 * H), 5, 4, FIN);
+    for ([_]f32{ -1, 0, 1 }) |digit| {
+        const x = digit * 0.012 * H;
+        const knuckle = v3(x, -(0.047 - 0.004 * @abs(digit)) * H, 0.014 * H);
+        b.addCapsule(v3(x, -0.021 * H, 0.006 * H), knuckle, 0.008 * H, 0.006 * H, 7, SCALE_LT);
+        b.addCapsule(knuckle, v3(x - side * 0.008 * H, -0.058 * H, 0.026 * H), 0.006 * H, 0.003 * H, 6, FIN);
+    }
     return b.toMesh();
 }
 
 fn tridentMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addCapsule(v3(0, 0.34 * H, 0), v3(0, -0.60 * H, 0), 0.012 * H, 0.010 * H, 7, TOTEM);
     b.addCapsule(v3(0, 0.30 * H, 0), v3(0, 0.36 * H, 0), 0.016 * H, 0.014 * H, 6, CORD);
@@ -1174,7 +1196,7 @@ fn tridentMesh() rl.Mesh {
 }
 
 fn netBundleMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xF15E);
     b.setMat(.plain);
     b.addBlob(v3(0, -0.020 * H, 0.006 * H), v3(0.040 * H, 0.034 * H, 0.038 * H), 7, 6, CORD);
@@ -1197,7 +1219,7 @@ fn netBundleMesh() rl.Mesh {
 }
 
 fn netFlightMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     const R = 0.46 * H;
     var i: u32 = 0;
@@ -1229,7 +1251,7 @@ fn netFlightMesh() rl.Mesh {
 }
 
 fn rattleMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addCapsule(v3(0, 0.18 * H, 0), v3(0, -0.10 * H, 0), 0.011 * H, 0.009 * H, 6, TOTEM);
     b.addCapsule(v3(0, 0.16 * H, -0.020 * H), v3(0, 0.26 * H, 0.030 * H), 0.016 * H, 0.010 * H, 7, BONE);
@@ -1333,6 +1355,22 @@ test "A STROKE ON THE RELEASE FRAME KEEPS THE NET IN HIS HANDS — it is thrown 
         try std.testing.expectEqual(!struck, f.net.live);
         try std.testing.expectEqual(struck, f.staggered());
     }
+}
+
+test "an absent fishman neither calls for nor receives a rite" {
+    var s = Shoal{ .model = undefined, .n = 1 };
+    const f = &s.band[0];
+    f.* = Fishman.spawnAs(.spearman, mathx.zero3, 0, 1, 0.5);
+    f.vit.hp = f.vit.hpMax * 0.25;
+    const before = f.vit.hp;
+    f.leash.win.in = 0;
+    try std.testing.expect(!s.hurt());
+    s.mend(mathx.zero3);
+    try std.testing.expectEqual(before, f.vit.hp);
+    f.leash.win.in = foe.WIN_SOLID;
+    try std.testing.expect(s.hurt());
+    s.mend(mathx.zero3);
+    try std.testing.expect(f.vit.hp > before);
 }
 
 test "THE RITE PUTS BACK A SHARE OF EACH BODY'S OWN BAR — and it reaches the whole band" {

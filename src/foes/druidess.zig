@@ -1,3 +1,5 @@
+const art = @import("foeart.zig");
+const propart = @import("../props/propart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -671,10 +673,8 @@ pub const Druidess = struct {
             return null;
         }
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.elapsed += dt;
         self.t += dt;
         self.vit.tick(dt);
@@ -1365,7 +1365,7 @@ pub const Druidess = struct {
             .lift = sink,
         }, facingDeg, self.pos);
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y + self.hop, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y + self.hop, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         }
         self.poseUpper(&wx, dk, stun, dead, pel.prot);
         self.xf = wx;
@@ -1411,7 +1411,7 @@ pub const Druidess = struct {
         setLocal(wx, SKULL, rest, mul3(
             rx(self.headPitch * 0.65 + 18.0 * dk - 24.0 * stun),
             ry(self.headYaw - 0.5 * prot),
-            rz(wonk - 1.2 * swyLag - 0.8 * nod),
+            rz(wonk - 1.2 * swyLag - 0.8 * nod + 4.6 * art.glance(self.elapsed * 0.47, self.seed) * (1 - dk)),
         ));
 
         if (dead) heromod.deadLegs(wx, rest, dk);
@@ -1912,10 +1912,10 @@ fn drawSnare(v: *const Vine) void {
 }
 
 fn orbMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xD001);
     b.setMat(.marble);
-    b.addBlob(ORB_AT, v3(ORB_R, ORB_R * 0.96, ORB_R), 6, 12, ORB_SHELL);
+    art.mottled(&b, ORB_AT, v3(ORB_R, ORB_R * 0.96, ORB_R), 14, 22, ORB_SHELL, rgba(69, 22, 72, 230), 7);
     var i: u32 = 0;
     while (i < 5) : (i += 1) {
         const a = rng.angle();
@@ -1938,7 +1938,7 @@ fn orbMesh() rl.Mesh {
 }
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addBlob(v3(0, 0.010 * H, 0), v3(0.086 * H, 0.076 * H, 0.072 * H), 4, 10, ROBE);
     b.addBlob(v3(0, -0.020 * H, -0.030 * H), v3(0.078 * H, 0.050 * H, 0.060 * H), 4, 9, ROBE_DK);
@@ -1946,7 +1946,7 @@ fn pelvisMesh() rl.Mesh {
 }
 
 fn abdomenMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xD002);
     b.setMat(.cloth);
     b.addBlob(v3(0, -0.004 * H, 0), v3(0.080 * H, 0.084 * H, 0.066 * H), 4, 10, ROBE);
@@ -1962,7 +1962,7 @@ fn abdomenMesh() rl.Mesh {
 }
 
 fn chestMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xD003);
     b.setMat(.cloth);
     b.addBlob(v3(0, -0.010 * H, 0), v3(0.084 * H, 0.086 * H, 0.066 * H), 4, 10, ROBE);
@@ -1981,14 +1981,14 @@ fn chestMesh() rl.Mesh {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, -0.010 * H, 0), v3(0, 0.040 * H, 0.004 * H), 0.024 * H, 0.022 * H, 8, SKIN_DK);
     return b.toMesh();
 }
 
 fn hoodMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xD004);
     b.setMat(.skin);
     b.addBlob(v3(0, 0.020 * H, 0.012 * H), v3(0.046 * H, 0.054 * H, 0.050 * H), 5, 11, SKIN);
@@ -2002,7 +2002,14 @@ fn hoodMesh() rl.Mesh {
         b.addBlob(v3(side * 0.020 * H, 0.012 * H, 0.056 * H), v3(0.007 * H, 0.005 * H, 0.004 * H), 3, 6, EYE);
     }
     b.setMat(.cloth);
-    b.addBlob(v3(0, 0.040 * H, -0.010 * H), v3(0.066 * H, 0.062 * H, 0.070 * H), 5, 12, ROBE);
+    art.mottled(&b, v3(0, 0.040 * H, -0.010 * H), v3(0.066 * H, 0.062 * H, 0.070 * H), 11, 18, ROBE_DK, ROBE_LT, 5);
+    for ([_]f32{ -1, 1 }) |s| {
+        const stem = v3(s * 0.071 * H, 0.094 * H, -0.019 * H);
+        b.addCapsule(v3(s * 0.033 * H, 0.031 * H, 0.022 * H), stem, 0.010 * H, 0.008 * H, 8, ROT);
+        b.addCapsule(stem, v3(s * 0.096 * H, (0.148 + s * 0.021) * H, -0.062 * H), 0.008 * H, 0.003 * H, 7, CORD);
+        art.plume(&b, stem, v3(s * 0.101 * H, 0.096 * H, 0), v3(s * 0.137 * H, 0.131 * H, -0.015 * H), v3(s * 0.004 * H, 0.017 * H, 0), ROBE_DK, rgba(108, 76, 22, 255));
+        art.plume(&b, stem, v3(s * 0.088 * H, 0.052 * H, 0.055 * H), v3(s * 0.068 * H, -0.086 * H, 0.064 * H), v3(s * 0.015 * H, 0, 0.007 * H), ROT, ROBE_DK);
+    }
     b.addBlob(v3(0, 0.020 * H, -0.040 * H), v3(0.058 * H, 0.066 * H, 0.050 * H), 4, 10, ROBE_DK);
     b.addCapsule(v3(0, 0.070 * H, -0.030 * H), v3(0.010 * H * rng.signed(), 0.096 * H, -0.096 * H), 0.030 * H, 0.012 * H, 7, ROBE_DK);
     inline for (.{ 1.0, -1.0 }) |side| {
@@ -2019,7 +2026,7 @@ fn hoodMesh() rl.Mesh {
 }
 
 fn thighMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addCylinder(v3(0, 0, 0), v3(0, -heromod.SEG_THIGH * H, 0), 0.050 * H, 0.040 * H, 9, ROBE_DK);
     b.addDome(v3(0, 0, 0), v3(0, 1, 0), 0.050 * H, 9, ROBE_DK);
@@ -2027,7 +2034,7 @@ fn thighMesh() rl.Mesh {
 }
 
 fn shankMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addCylinder(v3(0, 0, 0), v3(0, -0.100 * H, 0), 0.038 * H, 0.032 * H, 9, ROBE_DK);
     b.setMat(.skin);
@@ -2036,7 +2043,7 @@ fn shankMesh() rl.Mesh {
 }
 
 fn sleeveMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0xD005 else 0xD006);
     b.setMat(.cloth);
     b.addBlob(v3(0, 0.004 * H, 0), v3(0.032 * H, 0.030 * H, 0.030 * H), 4, 9, ROBE);
@@ -2047,7 +2054,7 @@ fn sleeveMesh(side: f32) rl.Mesh {
 
 fn forearmMesh(side: f32) rl.Mesh {
     _ = side;
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, -0.010 * H, 0), v3(0, -heromod.SEG_FOREARM * H, 0), 0.020 * H, 0.016 * H, 8, SKIN);
     b.addBlob(v3(0, -0.060 * H, 0.004 * H), v3(0.018 * H, 0.030 * H, 0.016 * H), 3, 7, SKIN_DK);
@@ -2055,7 +2062,7 @@ fn forearmMesh(side: f32) rl.Mesh {
 }
 
 fn handMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0xD007 else 0xD008);
     b.setMat(.skin);
     b.addBlob(v3(0, -0.026 * H, 0.006 * H), v3(0.020 * H, 0.026 * H, 0.016 * H), 4, 8, SKIN);
@@ -2070,16 +2077,19 @@ fn handMesh(side: f32) rl.Mesh {
 
 /// From the hip down past the feet and OUT. `-0.030·H` under the sole plane is the drag.
 fn hemMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xD009);
     b.setMat(.cloth);
-    const top = 0.010 * H;
-    const bot = -0.030 * H - REST[ROOT].y;
-    const hip = -0.20 * REST[ROOT].y;
+    const bot = -REST[ROOT].y;
     const knee = -0.56 * REST[ROOT].y;
-    b.addSkirt(v3(0, top, 0), 0.080 * H, top - hip, 0.092 * H, 0.010 * H, 11, HEM, &rng);
-    b.addSkirt(v3(0, hip, 0), 0.092 * H, hip - knee, 0.134 * H, 0.010 * H, 12, HEM, &rng);
-    b.addSkirt(v3(0, knee, 0), 0.134 * H, knee - bot, 0.215 * H, 0.010 * H, 14, HEM, &rng);
+    propart.clothInto(&b, &.{
+        .{ 0.003, -0.534, -0.019, 0.216, 0.210 },
+        .{ -0.004, -0.440, -0.011, 0.177, 0.164 },
+        .{ 0.002, -0.293, -0.004, 0.139, 0.132 },
+        .{ 0, -0.115, 0, 0.109, 0.106 },
+        .{ 0, -0.052, 0, 0.103, 0.089 },
+        .{ 0, 0.018, 0, 0.089, 0.086 },
+    }, 0xD009, HEM, ROBE_LT, .{ .scale = H, .sides = 36, .fold = 0.052, .ragged = true });
     var i: u32 = 0;
     while (i < 7) : (i += 1) {
         const a = rng.angle();
@@ -2100,33 +2110,34 @@ fn hemMesh() rl.Mesh {
 
 /// One tail of the tangle, authored in a frame at the ROOT pointing straight back (-Z): it drops off the hip to the ground and runs on along it.
 fn trailMesh(comptime i: usize) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xD010 + i);
     b.setMat(.cloth);
     const len = TRAIL_LEN[i] * H;
-    const bot = -0.030 * H - REST[ROOT].y;
-    const side = rng.signed() * 0.03 * H;
-    const pts = [_]rl.Vector3{
-        v3(0, -0.03 * H, -0.10 * H),
-        v3(side, -0.22 * H, -0.26 * H),
-        v3(-side * 0.5, bot * 0.72, -0.44 * H),
-        v3(side * 1.4, bot, -0.62 * H),
-        v3(-side, bot + 0.004 * H, -0.62 * H - len * 0.42),
-        v3(side * 0.6, bot + 0.002 * H, -0.62 * H - len),
-    };
-    var k: usize = 0;
-    while (k + 1 < pts.len) : (k += 1) {
-        const u = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(pts.len - 1));
-        const ra = (0.062 - 0.040 * u) * H * rng.range(0.9, 1.1);
-        const rb = (0.056 - 0.040 * (u + 0.2)) * H;
-        b.addCapsule(pts[k], pts[k + 1], ra, mathx.maxF(rb, 0.010 * H), 7, if (k % 2 == 0) HEM else ROBE_DK);
-        if (k >= 2) b.addBlob(pts[k], v3(0.030 * H, 0.020 * H, 0.032 * H), 3, 7, if (rng.float() < 0.5) ROT else ROBE_LT);
-    }
-    var t: u32 = 0;
-    while (t < 3) : (t += 1) {
-        const at = mathx.lerpV(pts[3], pts[5], rng.range(0.1, 0.9));
-        const out = rng.signed() * rng.range(0.06, 0.14) * H;
-        b.addCapsule(at, v3(at.x + out, at.y + 0.004 * H, at.z - rng.range(0.02, 0.10) * H), 0.014 * H, 0.008 * H, 5, ROBE_DK);
+    const floor = -REST[ROOT].y + 0.013 * H;
+    const wave = rng.angle();
+    var prev: [7]rl.Vector3 = undefined;
+    for (0..19) |k| {
+        const t = @as(f32, @floatFromInt(k)) / 18;
+        const drop = mathx.smoothstep(0, 0.55, t);
+        const width = (0.082 + 0.054 * drop - 0.093 * t * t) * H;
+        const sweep = 0.060 * H * t * @sin(t * 9 + wave);
+        var row: [7]rl.Vector3 = undefined;
+        for (&row, 0..) |*p, j| {
+            const x = @as(f32, @floatFromInt(j)) / 3.0 - 1;
+            const fold = (0.012 + 0.008 * (1 - t)) * H * @sin(8 * x + wave + 5 * t);
+            const fray = if (k == 18) rng.range(0, 0.058) * H else 0;
+            p.* = v3(sweep + x * width, mathx.lerpF(-0.034 * H, floor, drop) + fold, -0.088 * H - (0.56 * H + len) * t + fray);
+        }
+        if (k > 0) {
+            for (0..6) |j| {
+                const normal = mathx.normV(mathx.crossV(mathx.subV(prev[j + 1], prev[j]), mathx.subV(row[j], prev[j])));
+                const dye = if (j == 0 or j == 5) ROT else if (j == 2) HEM else ROBE_DK;
+                b.quad(prev[j], prev[j + 1], row[j + 1], row[j], normal, dye);
+                b.quad(row[j], row[j + 1], prev[j + 1], prev[j], mathx.scaleV(normal, -1), dye);
+            }
+        }
+        prev = row;
     }
     return b.toMesh();
 }

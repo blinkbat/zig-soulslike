@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -21,9 +22,9 @@ const mul = mathx.mul;
 const mul3 = mathx.mul3;
 const place = mathx.placeAt;
 
-const HIDE = rgba(34, 38, 23, 255);
-const HIDE_DK = rgba(20, 23, 14, 255);
-const HIDE_LT = rgba(52, 55, 34, 255);
+const HIDE = rgba(19, 35, 23, 255);
+const HIDE_DK = rgba(8, 18, 14, 255);
+const HIDE_LT = rgba(56, 63, 25, 255);
 const BELLY = rgba(64, 62, 42, 255);
 const SAC = rgba(80, 74, 48, 255);
 const MAW = rgba(104, 34, 28, 255);
@@ -198,9 +199,10 @@ pub const Model = struct {
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
     }
-    pub fn draw(self: *const Model, xf: *const [NP]rl.Matrix, hot: bool) void {
+    pub fn draw(self: *const Model, xf: *const [NP]rl.Matrix, hot: bool, blink: f32) void {
         for (0..NP) |i| rl.drawMesh(self.mesh[i], self.mat, xf[i]);
-        rl.drawMesh(self.eyes[@intFromBool(hot)], self.mat, xf[BODY]);
+        const lid = mul3(tr(0, -0.585, 0), scaleM(1, 1 - blink * 0.94, 1), tr(0, 0.585 - blink * 0.024, 0));
+        rl.drawMesh(self.eyes[@intFromBool(hot)], self.mat, mul(lid, xf[BODY]));
     }
 };
 
@@ -411,10 +413,8 @@ pub const Frog = struct {
         const edgeWas = self.biteEdge();
         self.justDied = false;
         self.parried = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.lungeCd = mathx.maxF(0, self.lungeCd - dt);
@@ -920,7 +920,8 @@ pub const Frog = struct {
     }
 
     pub fn draw(self: *const Frog, model: *const Model) void {
-        model.draw(&self.xf, self.eyesHot());
+        const blink = mathx.smoothstep(0.993, 1, mathx.sinf(self.elapsed * 1.47 + self.seed * 13));
+        model.draw(&self.xf, self.eyesHot(), if (self.state == .idle) blink else 0);
     }
 };
 
@@ -1029,30 +1030,32 @@ fn toothRow(b: *Builder, cfg: ToothRow) void {
 }
 
 fn eyeMesh(col: rl.Color) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     for ([_]f32{ -1, 1 }) |sgn| {
         const k: f32 = if (sgn < 0) 1.0 else 0.92;
         const ex = 0.19 * sgn;
         const cy = mathx.lerpF(0.525, 0.585, k);
         b.addBlob(v3(ex, cy, 0.34), v3(0.10 * k, 0.055 * k, 0.095 * k), 9, 16, col);
-        b.addBlob(v3(ex, cy + 0.002, 0.34 + 0.095 * k - 0.008), v3(0.018, 0.038, 0.017), 5, 8, PUPIL);
+        const front = 0.34 + 0.095 * k;
+        b.addBlob(v3(ex, cy, front - 0.010), v3(0.056, 0.017, 0.014), 7, 14, PUPIL);
+        b.addBlob(v3(ex - 0.020, cy + 0.009, front + 0.002), v3(0.009, 0.007, 0.006), 4, 7, rgba(249, 239, 183, 40));
     }
     return b.toMesh();
 }
 
 fn bodyMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(4207);
     b.setMat(.hide);
-    b.addBlob(v3(0, 0.26, -0.02), v3(0.42, 0.27, 0.45), 12, 20, HIDE);
+    art.mottled(&b, v3(0, 0.26, -0.02), v3(0.42, 0.27, 0.45), 18, 30, HIDE_DK, HIDE_LT, 9);
     b.addBlob(v3(0.02, 0.43, -0.13), v3(0.29, 0.20, 0.29), 8, 13, HIDE);
     b.addBlob(v3(-0.03, 0.28, -0.36), v3(0.19, 0.15, 0.15), 7, 12, HIDE_DK);
     b.setMat(.skin);
     b.addBlob(v3(0, 0.13, 0.10), v3(0.27, 0.13, 0.27), 8, 13, BELLY);
     b.setMat(.hide);
 
-    b.addBlob(v3(0, 0.345, 0.30), v3(0.33, 0.13, 0.22), 11, 20, HIDE);
+    art.mottled(&b, v3(0, 0.345, 0.30), v3(0.33, 0.13, 0.22), 12, 24, HIDE_DK, HIDE_LT, 7);
     for ([_]f32{ -1, 1 }) |sgn| {
         const k: f32 = if (sgn < 0) 1.06 else 0.96;
         b.addBlob(v3(sgn * 0.215, 0.315, 0.34), v3(0.145 * k, 0.10 * k, 0.15 * k), 7, 12, HIDE);
@@ -1068,6 +1071,8 @@ fn bodyMesh() rl.Mesh {
         const ex = 0.19 * sgn;
         b.addBlob(v3(ex, 0.45, 0.30), v3(0.135 * k, 0.075, 0.125), 7, 12, HIDE_DK);
         b.addBlob(v3(ex, mathx.lerpF(0.44, 0.50, k), 0.31), v3(0.125 * k, 0.115 * k, 0.115 * k), 8, 13, HIDE_LT);
+        b.addCapsule(v3(ex - sgn * 0.076, 0.591, 0.375), v3(ex + sgn * 0.052, 0.634, 0.34), 0.030, 0.042, 10, HIDE);
+        b.addCapsule(v3(ex + sgn * 0.052, 0.634, 0.34), v3(ex + sgn * 0.114, 0.484, 0.239), 0.042, 0.066, 11, HIDE);
         b.addBlob(v3(ex, mathx.lerpF(0.515, 0.575, k), 0.285), v3(0.115 * k, 0.055, 0.095 * k), 7, 12, HIDE_LT);
     }
     b.addBlob(v3(0.085, 0.395, 0.495), v3(0.023, 0.018, 0.023), 5, 8, HIDE_DK);
@@ -1091,7 +1096,7 @@ fn bodyMesh() rl.Mesh {
 }
 
 fn lowerJawMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     const j = struct {
         fn at(bx: f32, by: f32, bz: f32) rl.Vector3 {
             return v3(bx - P_JAW.x, by - P_JAW.y, bz - P_JAW.z);
@@ -1114,7 +1119,7 @@ fn lowerJawMesh() rl.Mesh {
 }
 
 fn throatMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, -0.025, 0.01), v3(0.24, 0.11, 0.20), 8, 13, SAC);
     b.addBlob(v3(0.015, -0.075, 0.07), v3(0.165, 0.065, 0.14), 7, 11, SAC);
@@ -1122,7 +1127,7 @@ fn throatMesh() rl.Mesh {
 }
 
 fn thighMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0xF60601 else 0xF60602);
     b.setMat(.hide);
     const knee = v3((P_KNEE.x - P_HIP.x) * side, P_KNEE.y - P_HIP.y, P_KNEE.z - P_HIP.z);
@@ -1134,7 +1139,7 @@ fn thighMesh(side: f32) rl.Mesh {
 }
 
 fn shankMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0x5A4E01 else 0x5A4E02);
     b.setMat(.hide);
     const foot = v3(-0.10 * side, 0.0 - P_KNEE.y, 0.16 - P_KNEE.z);
@@ -1151,7 +1156,7 @@ fn shankMesh(side: f32) rl.Mesh {
 }
 
 fn armMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0xA2601 else 0xA2602);
     b.setMat(.hide);
     const hand = v3(0.02 * side, -0.26, 0.16);

@@ -77,12 +77,7 @@ const sfx = @import("core/audio.zig");
 
 /// THIS FILE, for the tests that read their own SOURCE. A stale copy does not fail — `readForTest` turns a missing path into `error.SkipZigTest`.
 const SRC = "src/game.zig";
-/// The build script, for the one test that reads a figure back out of it.
-const BUILD_SRC = "build.zig";
-
-/// `build.zig`'s `STACK_SIZE` said again: `build.zig` is its own compilation unit and cannot import this file, so the
-/// test below reads the figure OFF THE BUILD SCRIPT. Lowered there and left here, the exe overflows at BOOT, suite green.
-pub const STACK_BYTES: usize = 256 * 1024 * 1024;
+pub const STACK_BYTES = @import("limits").stack_bytes;
 
 const v3 = mathx.v3;
 const rgba = mathx.rgba;
@@ -97,7 +92,7 @@ pub const SCREEN_H = 800;
 const TURN_RATE = 12.0;
 const STRAFE_SPEED = heromod.STRAFE_SPEED;
 const STICK_DEADZONE = 0.16;
-const LOOK_DEADZONE = 0.14;
+const LOOK_DEADZONE = 0.18;
 const LOOK_CLAIM = 0.40;
 const MOUSE_WAKE: f32 = 2.0;
 const LOOK_RATE_YAW = 3.4;
@@ -220,8 +215,6 @@ const LookProbe = struct {
     pad: bool = false,
 };
 
-const Hook = struct { from: rl.Vector3, pull: f32 };
-
 const Enter = union(enum) {
     fresh: usize,
     load: usize,
@@ -230,7 +223,7 @@ const Enter = union(enum) {
 const ENTER_OUT: f32 = 0.40;
 const ENTER_IN: f32 = 0.85;
 
-const NO_BOSSES: savemod.BossBits = [_][worldfmt.MAX_PER_KIND]bool{[_]bool{false} ** worldfmt.MAX_PER_KIND} ** savemod.BOSS_RAILS;
+const NO_BOSSES = savemod.NO_BOSSES;
 
 pub const Game = struct {
     scene: gfx.Scene,
@@ -353,7 +346,6 @@ pub const Game = struct {
     rig: cameramod.CamRig,
     lock: ?FoeRef = null,
     lockBlind: f32 = 0,
-    hook: ?Hook = null,
     rumble: rumblemod.Rumble = .{},
     deathFade: f32 = 0,
     probe: LookProbe = .{},
@@ -475,9 +467,6 @@ pub const Game = struct {
         g.seenMap = .{};
         g.arenaShut = [_]bool{false} ** worldfmt.MAX_ARENAS;
         g.liquidRng = mathx.Rng.init(0x11C0D5EA);
-        g.liquidSoak = .{};
-        g.popT = [_]f32{0} ** worldfmt.Liquid.N;
-        g.searT = 0;
         g.shelf = savemod.survey();
         g.slot = 0;
         g.ownsSlot = false;
@@ -651,7 +640,6 @@ fn beginGame(g: *Game) void {
     g.restRetro = [_]f32{0} ** gfx.RETRO_COUNT;
     g.lock = null;
     g.lockBlind = 0;
-    g.hook = null;
     g.shotOwed = false;
     g.hero.pose();
     g.rig = cameramod.newCamRig(g.hero.shoulderPoint(), g.hero.facing);
@@ -730,7 +718,6 @@ fn enterMap(g: *Game, path: []const u8, at: rl.Vector3, facing: f32) void {
     dropRunHud(g);
     g.lock = null;
     g.lockBlind = 0;
-    g.hook = null;
     g.hero.pose();
     g.rig = cameramod.newCamRig(g.hero.shoulderPoint(), g.hero.facing);
     applyHour(g);
@@ -756,7 +743,7 @@ fn tickEnter(g: *Game, dt: f32) void {
     g.enterIn = mathx.maxF(0, g.enterIn - dt);
 }
 
-/// `savemod.readFrom` refuses a file whose `map:` differs from this — the tripwire for a world swapped without `swapMap`.
+/// `savemod.restore` refuses a snapshot whose `map:` differs from this.
 fn saveMap(g: *const Game) []const u8 {
     return g.mapAt.name();
 }
@@ -899,13 +886,14 @@ fn slotOf(g: *Game) savemod.Slot {
 
 /// The file's `map:` is opened BEFORE `beginGame`, which plants the hero and rehomes every foe off `g.map`.
 fn loadGame(g: *Game, i: usize) bool {
-    const want = savemod.mapOf(i) orelse return false;
-    if (!worldfmt.namesAMap(want.name())) return false;
+    const data = savemod.snapshot(i) orelse return false;
+    const want = data.mapName();
+    if (!worldfmt.namesAMap(want)) return false;
     const was = g.mapAt;
-    const swapped = !want.is(was.name());
-    if (swapped and !swapMap(g, want.name())) return false;
+    const swapped = !was.is(want);
+    if (swapped and !swapMap(g, want)) return false;
     beginGame(g);
-    if (!savemod.read(i, slotOf(g))) {
+    if (!savemod.restore(&data, slotOf(g))) {
         // A refused file must not leave him standing in the world it named with no run in it.
         if (swapped and swapMap(g, was.name())) beginGame(g);
         return false;
@@ -1537,21 +1525,6 @@ test "WHAT THE FRAME COSTS — the group slabs, the biggest bodies, and one Game
     try std.testing.expect(@sizeOf(Game) < 512 * 1024 * 1024);
 }
 
-test "THE STACK THE SLABS ARE MEASURED AGAINST IS `build.zig`'S OWN — said twice, so it is READ BACK" {
-    const src = try worldfmt.readForTest(std.testing.allocator, BUILD_SRC, worldfmt.SRC_CAP);
-    defer std.testing.allocator.free(src);
-    const head = "const STACK_SIZE: usize = ";
-    const at = std.mem.indexOf(u8, src, head) orelse return error.TestUnexpectedResult;
-    const tail = src[at + head.len ..];
-    const end = std.mem.indexOfScalar(u8, tail, ';') orelse return error.TestUnexpectedResult;
-    // A PRODUCT OF LITERALS is the only form it has ever been written in; anything else and this parse has to be re-read.
-    var got: usize = 1;
-    var it = std.mem.tokenizeScalar(u8, tail[0..end], '*');
-    while (it.next()) |tok| got *= try std.fmt.parseInt(usize, std.mem.trim(u8, tok, " \t"), 10);
-    try std.testing.expectEqual(STACK_BYTES, got);
-    std.debug.print("\n  exe and test binary are built with {d} MB of stack, and `game.STACK_BYTES` says the same\n", .{got / 1024 / 1024});
-}
-
 test "A FIGHT IS ON while something is roused OR simply near, and is over when the last body stops" {
     var toad = frogmod.Frog.spawn(mathx.zero3, 0, 1.0, 0.3);
     const near = v3(0, 0, frogmod.AGGRO_R - 1.0);
@@ -2134,7 +2107,7 @@ fn bossBars(g: *Game, dt: f32) void {
         const gated = sealed or (gateEntered(&g.env, &g.map, row.kind) orelse true);
         const ring = aggroOfRail(i);
         for (if (gated) @field(g, row.field).liveConst() else &.{}) |*k| {
-            if (!k.alive()) continue;
+            if (!k.alive() or foemod.offField(k)) continue;
             const near = !k.leash.passive and mathx.distXZ(k.pos, g.hero.pos) <= ring;
             if (!(sealed or k.leash.roused() or near)) continue;
             frac = k.vit.hpFrac();
@@ -3099,13 +3072,7 @@ fn spawnSac(g: *Game, from: rl.Vector3) void {
     poolPut(g, archermod.launchShaft(from, heroAimPoint(g), golemmod.SAC_SPEED, golemmod.SAC_HIT, true, .sac));
 }
 
-pub fn noteYank(g: *Game, from: rl.Vector3, pull: f32) void {
-    g.hook = .{ .from = from, .pull = pull };
-}
-
-fn applyYank(g: *Game, out: combat.HitOutcome) void {
-    const h = g.hook orelse return;
-    g.hook = null;
+fn applyYank(g: *Game, h: foemod.Blow, out: combat.HitOutcome) void {
     if (!out.landed()) return;
     const dir = mathx.dirXZ(g.hero.pos, h.from);
     if (mathx.lenXZ(dir) < 1e-3) return;
@@ -3565,14 +3532,53 @@ test "A REACH IS REFUSED THROUGH A FLOOR, AND NEVER REFUSED ACROSS THE LAND" {
     }
 }
 
-fn inReach(g: *const Game, r: Reach) bool {
+fn availableHere(g: *const Game, comptime r: Reach, obj: anytype) bool {
+    if (!atHisLevel(g, obj.pos)) return false;
+    return switch (r) {
+        .rest => true,
+        .pickup => !obj.taken,
+        .talk => obj.rec < g.map.nnpcs and g.map.npcs[obj.rec].dlg != worldfmt.NO_DIALOG,
+        .mimic => obj.canWake(),
+        .chest => !obj.opened,
+        else => unreachable,
+    };
+}
+
+fn selectNear(g: *const Game, comptime r: Reach, near: *?usize, list: anytype, radius: f32) bool {
+    const first = near.* orelse return false;
+    if (first < list.len and availableHere(g, r, &list[first])) return true;
+    var next = mathx.Nearest.within(radius);
+    for (list, 0..) |*obj, i| {
+        if (i == first or mathx.dist2XZ(obj.pos, g.hero.pos) >= next.d2) continue;
+        if (availableHere(g, r, obj)) next.offer(i, obj.pos, g.hero.pos);
+    }
+    near.* = next.best;
+    return next.best != null;
+}
+
+test "a closer glow on another floor cannot hide a reachable pickup" {
+    const g = try std.testing.allocator.create(Game);
+    defer std.testing.allocator.destroy(g);
+    g.heroDeck = 4;
+    g.env.caveAny = false;
+    g.hero.pos = v3(0, 4, 0);
+    g.pickups = .{ .n = 3 };
+    g.pickups.list[0] = .{ .pos = v3(0, 0, 0) };
+    g.pickups.list[1] = .{ .pos = v3(0, 4, 0), .taken = true };
+    g.pickups.list[2] = .{ .pos = v3(1, 4, 0) };
+    g.pickups.update(0.01, g.hero.pos);
+    try std.testing.expect(inReach(g, .pickup));
+    try std.testing.expectEqual(@as(?usize, 2), g.pickups.near);
+}
+
+fn inReach(g: *Game, r: Reach) bool {
     return switch (r) {
         .souls => g.souls.near and atHisLevel(g, g.souls.drop.at),
-        .rest => if (g.rest.near) |i| atHisLevel(g, g.rest.list[i].pos) else false,
-        .pickup => if (g.pickups.near) |i| atHisLevel(g, g.pickups.list[i].pos) else false,
-        .talk => talkable(g),
-        .mimic => if (g.hoard.near) |i| atHisLevel(g, g.hoard.band[i].pos) else false,
-        .chest => if (g.chests.near) |i| atHisLevel(g, g.chests.list[i].pos) else false,
+        .rest => selectNear(g, .rest, &g.rest.near, g.rest.list[0..g.rest.n], restmod.REACH),
+        .pickup => selectNear(g, .pickup, &g.pickups.near, g.pickups.liveConst(), pickupmod.REACH),
+        .talk => selectNear(g, .talk, &g.folk.near, g.folk.liveConst(), npcmod.REACH),
+        .mimic => selectNear(g, .mimic, &g.hoard.near, g.hoard.liveConst(), chestmod.REACH),
+        .chest => selectNear(g, .chest, &g.chests.near, g.chests.liveConst(), chestmod.REACH),
         .ladder => ladderAt(g) != null,
         .gate => gateAt(g) != null,
     };
@@ -3589,7 +3595,7 @@ fn gateAt(g: *const Game) ?u8 {
     return g.env.nearWard(g.hero.pos, GATE_MARGIN + HERO_R);
 }
 
-fn reachable(g: *const Game) ?Reach {
+fn reachable(g: *Game) ?Reach {
     // The rest ring is XZ: pressed falling past a fire, the sit took the fall and the stagger off him.
     if (g.hero.airborne() or g.hero.staggered()) return null;
     inline for (@typeInfo(Reach).@"enum".fields) |f| {
@@ -3686,6 +3692,9 @@ fn leaveLadder(g: *Game) void {
 }
 
 fn leavePlace(g: *Game) void {
+    g.liquidSoak = .{};
+    g.popT = [_]f32{0} ** worldfmt.Liquid.N;
+    g.searT = 0;
     g.gateWalk = null;
     leaveLadder(g);
     g.heroDeck = null;
@@ -4148,13 +4157,6 @@ fn startTalk(g: *Game) bool {
     if (!g.talk.open(&g.map, &g.trig, dlg, npcmod.nameOf(&g.map, p.rec), i)) return false;
     p.talking = true;
     return true;
-}
-
-fn talkable(g: *const Game) bool {
-    const i = g.folk.near orelse return false;
-    const p = g.folk.atConst(i) orelse return false;
-    if (!atHisLevel(g, p.pos)) return false;
-    return p.rec < g.map.nnpcs and g.map.npcs[p.rec].dlg != worldfmt.NO_DIALOG;
 }
 
 fn tickTalk(g: *Game, dt: f32) void {
@@ -4957,14 +4959,12 @@ const WAY_SLACK: f32 = 1e-3;
 
 fn wayClear(env: *const envmod.Env, at: rl.Vector3, r: f32, dir: rl.Vector3) bool {
     const reach = WAY_PROBE + r;
-    const went = mathx.dirXZ(at, env.walkStep(at, dir, reach));
-    if (mathx.lenXZ(went) < 1e-4) return false;
-    if (went.x * dir.x + went.z * dir.z < WAY_TRUE) return false;
     for ([2]f32{ 0.5, 1.0 }) |u| {
         const p = v3(at.x + dir.x * reach * u, at.y, at.z + dir.z * reach * u);
-        if (env.blockedNear(p, r - WAY_SLACK, r + 1.0)) return false;
+        if (env.blockedNear(p, r - WAY_SLACK, r)) return false;
     }
-    return true;
+    const went = mathx.dirXZ(at, env.walkStep(at, dir, reach));
+    return went.x * dir.x + went.z * dir.z >= WAY_TRUE;
 }
 
 /// The prop grid is all it ever wanted off the `Game`; taking the whole thing kept the most expensive per-frame walk out of a headless test.
@@ -5023,8 +5023,10 @@ fn markThreat(g: *Game, dt: f32) void {
             f.threat.at = mine orelse g.hero.pos;
             f.threat.charmed = f.vit.ailOn(.charm);
             f.threat.confused = f.vit.ailOn(.confusion);
+            if (M == leechmod.Leechfly) f.feedTarget = null;
             if (f.threat.charmed or f.threat.confused) {
                 if (nearestOther(g, f.pos, TURN_R)) |o| {
+                    if (M == leechmod.Leechfly) f.feedTarget = o.vit;
                     f.threat.atFoe = o.at;
                     f.threat.distFoe = o.dist;
                     f.threat.hasFoe = true;
@@ -5048,17 +5050,17 @@ fn markThreat(g: *Game, dt: f32) void {
 
 const TURN_R: f32 = 22.0;
 
-const Nearest = struct { at: rl.Vector3, dist: f32 };
+const Nearest = struct { at: rl.Vector3, dist: f32, vit: *combat.Vitals };
 
-fn nearestOther(g: *const Game, from: rl.Vector3, r: f32) ?Nearest {
+fn nearestOther(g: *Game, from: rl.Vector3, r: f32) ?Nearest {
     var best: ?Nearest = null;
     inline for (FOE_GROUPS) |gr| {
-        for (@field(g, gr.field).liveConst()) |*o| {
-            if (!foemod.corporeal(o)) continue;
+        for (@field(g, gr.field).live()) |*o| {
+            if (!foemod.corporeal(o) or disguised(o)) continue;
             if (o.pos.x == from.x and o.pos.z == from.z) continue;
             const d = mathx.distXZ(from, o.pos);
             if (d > r) continue;
-            if (best == null or d < best.?.dist) best = .{ .at = o.lockPoint(), .dist = d };
+            if (best == null or d < best.?.dist) best = .{ .at = o.lockPoint(), .dist = d, .vit = &o.vit };
         }
     }
     return best;
@@ -5119,6 +5121,7 @@ test "SCHEDULE authoring only offers orders to creatures which implement them" {
 fn markHour(g: *Game, flame: ?gfx.Light) void {
     const day = daynight.dayShare(g.day.hour);
     const night = 1.0 - day;
+    for (g.brood.liveSacs()) |*s| s.win.in = foemod.Win.shareOf(s.win.when, day);
     inline for (FOE_GROUPS) |gr| {
         const M = std.meta.Child(@TypeOf(@field(g, gr.field).live()));
         for (@field(g, gr.field).live()) |*f| {
@@ -5174,7 +5177,7 @@ fn markFlock(g: *Game) void {
     for (g.crypt.live()) |*p| {
         var n: u32 = 0;
         for (g.clatter.liveConst()) |*sk| {
-            if (!foemod.corporeal(sk)) continue;
+            if (!foemod.present(sk)) continue;
             if (mathx.distXZ(sk.pos, p.pos) > priestmod.RAISE_KEEP_R) continue;
             n += 1;
         }
@@ -5217,7 +5220,7 @@ fn markVigil(g: *Game) void {
     }.v);
     for (g.rite.live()) |*k| {
         k.vigil.at = null;
-        if (!foemod.corporeal(k)) continue;
+        if (!foemod.present(k)) continue;
         const from = if (k.casting()) k.raiseAt else k.pos;
         const reach = if (k.casting()) necromod.RAISE_MATCH_R else necromod.RAISE_R;
         const ref = nearestRaisable(g, from, reach, .skip) orelse continue;
@@ -5248,7 +5251,7 @@ fn nearestRaisable(g: *Game, at: rl.Vector3, within: f32, claimed: Claimed) ?Bod
     inline for (FOE_GROUPS, 0..) |gr, gi| {
         for (@field(g, gr.field).live(), 0..) |*f, i| {
             if (comptime !@hasDecl(@TypeOf(f.*), "raisable")) continue;
-            if (!f.raisable()) continue;
+            if (!f.raisable() or foemod.offField(f)) continue;
             if (claimed == .skip and f.heldOpen) continue;
             const d = mathx.distXZ(at, f.pos);
             if (d > best) continue;
@@ -6613,10 +6616,7 @@ pub fn run(mode: Mode) void {
         if (g.swarm.update(dt, g.hero.pos, PLAY_HALF, bladeNow, g, leechSip)) |b| {
             _ = heroTakes(g, b, b.hit.heavy(), true);
         }
-        g.hook = null;
-        if (g.grove.update(dt, g.hero.pos, PLAY_HALF, bladeNow, g, noteYank)) |b| {
-            applyYank(g, heroTakes(g, b, b.hit.heavy(), true));
-        }
+        _ = billGroup(g, "grove", dt, bladeNow);
         _ = billGroup(g, "cluster", dt, bladeNow);
         _ = billGroup(g, "mire", dt, bladeNow);
         _ = billGroup(g, "warrens", dt, bladeNow);
@@ -6671,11 +6671,7 @@ pub fn run(mode: Mode) void {
                 spawnSac(g, from);
             }
         }
-        // OFF `billGroup` because the TONGUE HAULS: `g.hook` has to be cleared before the group can set it.
-        g.hook = null;
-        if (g.marsh.update(dt, g.hero.pos, PLAY_HALF, bladeNow, g, noteYank)) |b| {
-            applyYank(g, heroTakes(g, b, b.hit.heavy(), true));
-        }
+        _ = billGroup(g, "marsh", dt, bladeNow);
         for (g.marsh.live()) |*l| {
             if (l.broke) sfx.world(.lurker_break, l.pos);
             if (l.lashed) sfx.world(.lurker_lash, l.pos);
@@ -7108,7 +7104,7 @@ pub fn bookView(g: *Game) bookmod.View {
         .quick = &g.hero.quick,
         .quiver = &g.hero.quiver,
         .tree = &g.tree,
-        .inCombat = inCombat(g),
+        .inCombat = g.menu.screen == .character and inCombat(g),
         .busy = !g.hero.bodyFree(),
         .shooting = g.hero.shooting or g.hero.dead,
         .arm = g.hero.arm,
@@ -7199,7 +7195,7 @@ fn handActs(a: heromod.Armament, in: HandIn, out: *Acts) void {
 }
 
 fn armSlot(g: *const Game, a: heromod.Armament) hud_.Slot {
-    return .{ .held = .{ .arm = bookmod.armPic(a), .gear = heromod.heldGear(a, g.hero.worn) } };
+    return .{ .held = .{ .arm = a, .gear = heromod.heldGear(a, g.hero.worn) } };
 }
 
 fn quickLeft(g: *const Game) u8 {
@@ -7236,7 +7232,7 @@ fn useItem(g: *Game, k: item.Kind) void {
         },
         .ward => |w| {
             if (g.bag.take(k, 1) == 0) return;
-            g.hero.startWard(combat.elemOf(w.elem), w.amount, w.secs);
+            g.hero.startWard(w.elem, w.amount, w.secs);
             sfx.play(.eat);
         },
         .wind => |w| {
@@ -7253,7 +7249,7 @@ fn useItem(g: *Game, k: item.Kind) void {
         },
         .grease => |gr| {
             if (g.bag.take(k, 1) == 0) return;
-            g.hero.startGrease(combat.elemOf(gr.elem), gr.frac, gr.secs);
+            g.hero.startGrease(gr.elem, gr.frac, gr.secs);
             sfx.play(.eat);
         },
         .souls => |s| {
@@ -7278,12 +7274,12 @@ fn useItem(g: *Game, k: item.Kind) void {
         },
         .dose => |d| {
             if (g.bag.take(k, 1) == 0) return;
-            g.hero.doseSelf(combat.ailOfName(d.ail), d.amt);
+            g.hero.doseSelf(d.ail, d.amt);
             sfx.play(.flask_drink);
         },
         .coat => |c| {
             if (g.bag.take(k, 1) == 0) return;
-            g.hero.startCoat(combat.ailOfName(c.ail), c.amt, c.secs);
+            g.hero.startCoat(c.ail, c.amt, c.secs);
             sfx.play(.eat);
         },
         // Planted unless he is LOCKED ON, which is the one place the throw has somewhere to aim.
@@ -7299,7 +7295,7 @@ fn useItem(g: *Game, k: item.Kind) void {
         },
         .toll => |t| {
             if (!g.hero.fp.spend(t.fp)) return;
-            const n = doseRing(g, g.hero.pos, t.r, combat.ailOfName(t.ail), t.amt);
+            const n = doseRing(g, g.hero.pos, t.r, t.ail, t.amt);
             const at = g.env.seat(g.hero.pos);
             g.hero.sunderBurst(at, n > 0, g.hero.casts);
             sfx.play(.hollow_toll);
@@ -7314,7 +7310,7 @@ fn powderBurst(g: *Game, ground: rl.Vector3) void {
         else => return,
     };
     const d = row.dose orelse return;
-    const a = combat.ailOfName(d.ail);
+    const a = d.ail;
     sfx.world(.shroom_puff, ground);
     g.hero.dustPuff(ground, row.r, hud_.ailTint(a), g.hero.casts);
     _ = doseRing(g, ground, row.r, a, d.amt);
@@ -7362,6 +7358,7 @@ fn heroTakes(g: *Game, b: foemod.Blow, heavy: bool, voice: bool) combat.HitOutco
         },
     }
     if (b.hit.shove > 0) heroShoved(g, b.from, b.hit.shove, out);
+    if (b.pull > 0) applyYank(g, b, out);
     return out;
 }
 

@@ -764,7 +764,7 @@ pub fn suitOf(worn: Worn) Suit {
                 .plate => |p| {
                     pl.a += p.a;
                     pl.res = pl.res.plus(p.res);
-                    if (p.rate) |r| rates[@intFromEnum(combat.ailOfName(r.ail))] *= r.k;
+                    if (p.rate) |r| rates[@intFromEnum(r.ail)] *= r.k;
                     pl.move *= p.move;
                 },
                 .charm => |c| {
@@ -1451,7 +1451,7 @@ fn burstFrame(axis: rl.Vector3) struct { side: rl.Vector3, up: rl.Vector3 } {
 pub const Attack = enum { light, heavy };
 
 /// `save.zig` writes the rack by TAG NAME and the book's hand menu is folded over these fields IN THIS ORDER.
-pub const Armament = enum { sword, dagger, club, bow, bell, shield, wand, torch };
+pub const Armament = item.Armament;
 pub const NARM = @typeInfo(Armament).@"enum".fields.len;
 
 
@@ -1763,6 +1763,7 @@ pub const Hero = struct {
         self.grease.reset();
         self.coat.reset();
         self.steady.reset();
+        self.snare = 0;
         self.vit.poiseRate = 1;
         self.settleBody();
         self.flasks.refill();
@@ -3698,7 +3699,7 @@ pub const Hero = struct {
         setLocal(&wx, NECK, self.rest, mul(rx(-0.45 * gazeCounter), ry(-0.2 * prot)));
         setLocal(&wx, HEAD, self.rest, rx(HEAD_WALK - 0.55 * gazeCounter));
 
-        legPair(&wx, &self.rest, self.footY(), ph, m, runB, fw, lat, HIPL, KNEEL, HIPR, KNEER, BOOT_SOLE);
+        legPair(&wx, &self.rest, self.footY(), ph, m, runB, fw, lat, BOOT_SOLE);
 
         const armAmp = mathx.lerpF(ARM_SWING, RUN_ARM_SWING, runB);
         const armL = -armAmp * armSwing(ph) * m * fw;
@@ -4526,14 +4527,19 @@ pub fn setJoint(wx: []rl.Matrix, rest: []const rl.Vector3, i: usize, p: usize, a
     wx[i] = mul(mul(animRot, tr(off.x, off.y, off.z)), wx[p]);
 }
 
+fn gaitCurve(comptime walk: [GAIT_N]f32, comptime run: [GAIT_N]f32, phase: f32, runB: f32) f32 {
+    const a = sampleCurve(walk, phase);
+    return if (runB == 0) a else mathx.lerpF(a, sampleCurve(run, phase), runB);
+}
+
 /// `groundY` IS THE ACTOR'S OWN `pos.y`, NEVER A CONSTANT — a world-space zero asks for the hip's height above sea level and solves every leg for the wrong span.
 pub fn legChain(wx: []rl.Matrix, rest: []const rl.Vector3, groundY: f32, ph: f32, m: f32, runB: f32, sag: f32, lat: f32, side: f32, hip: usize, knee: usize, sole: SolePatch) void {
     const ank = sole.bone;
     const phS = if (sag >= 0) ph else -ph;
     const sagW = @abs(sag) * m;
-    const hipFlex = mathx.lerpF(sampleCurve(HIP_FLEX, phS), sampleCurve(RUN_HIP, phS), runB) * sagW;
-    const kneeWR = mathx.lerpF(sampleCurve(KNEE_FLEX, phS), sampleCurve(RUN_KNEE, phS), runB);
-    const ankDorsi = mathx.lerpF(sampleCurve(ANK_DORSI, phS), sampleCurve(RUN_ANK, phS), runB) * sagW;
+    const hipFlex = if (sagW == 0) 0 else gaitCurve(HIP_FLEX, RUN_HIP, phS, runB) * sagW;
+    const kneeWR = if (sagW == 0) 0 else gaitCurve(KNEE_FLEX, RUN_KNEE, phS, runB);
+    const ankDorsi = if (sagW == 0) 0 else gaitCurve(ANK_DORSI, RUN_ANK, phS, runB) * sagW;
     const latW = @abs(lat) * m;
     const thigh = rest[hip].y - rest[knee].y;
     const shank = rest[knee].y - rest[ank].y;
@@ -4564,12 +4570,14 @@ pub fn legChain(wx: []rl.Matrix, rest: []const rl.Vector3, groundY: f32, ph: f32
     const rootS = mathx.maxF(1e-4, @sqrt(wx[ROOT].m0 * wx[ROOT].m0 + wx[ROOT].m1 * wx[ROOT].m1 + wx[ROOT].m2 * wx[ROOT].m2));
     const hipW = rl.math.vector3Transform(mathx.subV(rest[hip], rest[ROOT]), wx[ROOT]);
     const vert = mathx.maxF(0.1 * legLen, (hipW.y - groundY) / rootS - rest[ank].y - clear);
-    const span = @sqrt(vert * vert + dx * dx);
-    const abd = mathx.degrees(std.math.atan2(dx, vert));
-    const totalHip = hipFlex + latHip;
-    const cosK = mathx.clampF((span - thigh * mathx.cosf(mathx.radians(totalHip))) / shank, -1.0, 1.0);
-    const latKnee = totalHip + mathx.degrees(std.math.acos(cosK));
+    const abd = if (latW == 0) 0 else mathx.degrees(std.math.atan2(dx, vert));
     const kneeW = mathx.smoothstep(0.10, 0.55, latW);
+    const latKnee = if (kneeW == 0) 0 else blk: {
+        const span = @sqrt(vert * vert + dx * dx);
+        const totalHip = hipFlex + latHip;
+        const cosK = mathx.clampF((span - thigh * mathx.cosf(mathx.radians(totalHip))) / shank, -1.0, 1.0);
+        break :blk totalHip + mathx.degrees(std.math.acos(cosK));
+    };
     const standHeight = mathx.clampF((hipW.y - groundY) / rootS - rest[ank].y, 0.1 * legLen, legLen);
     const stand = mathx.legAngles(thigh, shank, standHeight);
     const standHip = stand.hip;
@@ -4584,9 +4592,11 @@ pub fn legChain(wx: []rl.Matrix, rest: []const rl.Vector3, groundY: f32, ph: f32
     setJoint(wx, rest, knee, hip, rx(kneeFlex));
     const wscale = mathx.maxF(1e-4, @sqrt(wx[knee].m0 * wx[knee].m0 + wx[knee].m1 * wx[knee].m1 + wx[knee].m2 * wx[knee].m2));
     var pitch = -ankDorsi + flat + (standHip - standKnee) * still;
+    const toeOut = ry(side * FOOT_TOEOUT);
+    const ankleRoll = rz(roll);
     var pass: u8 = 0;
     while (pass < 5) : (pass += 1) {
-        setJoint(wx, rest, ank, knee, mul3(rx(pitch), ry(side * FOOT_TOEOUT), rz(roll)));
+        setJoint(wx, rest, ank, knee, mul3(rx(pitch), toeOut, ankleRoll));
         var deepest: f32 = std.math.floatMax(f32);
         var worst = v3(0, 0, 0);
         var worstZ: f32 = 0;
@@ -4609,9 +4619,9 @@ pub fn legChain(wx: []rl.Matrix, rest: []const rl.Vector3, groundY: f32, ph: f32
     }
 }
 
-pub fn legPair(wx: []rl.Matrix, rest: []const rl.Vector3, groundY: f32, ph: f32, m: f32, runB: f32, sag: f32, lat: f32, hipL: usize, kneeL: usize, hipR: usize, kneeR: usize, soles: [2]SolePatch) void {
-    legChain(wx, rest, groundY, ph, m, runB, sag, lat, 1.0, hipL, kneeL, soles[0]);
-    legChain(wx, rest, groundY, ph + 0.5, m, runB, sag, lat, -1.0, hipR, kneeR, soles[1]);
+pub fn legPair(wx: []rl.Matrix, rest: []const rl.Vector3, groundY: f32, ph: f32, m: f32, runB: f32, sag: f32, lat: f32, soles: [2]SolePatch) void {
+    legChain(wx, rest, groundY, ph, m, runB, sag, lat, 1.0, HIPL, KNEEL, soles[0]);
+    legChain(wx, rest, groundY, ph + 0.5, m, runB, sag, lat, -1.0, HIPR, KNEER, soles[1]);
 }
 
 fn armChain(wx: *[N]rl.Matrix, rest: [N]rl.Vector3, swing: f32, m: f32, runB: f32, sprintB: f32, side: f32, carry: f32, sh: usize, el: usize, wr: usize) void {
@@ -6163,6 +6173,21 @@ test "A NET TAKES THE FEET AND NOTHING ELSE — no walk, no roll, and the sword 
     try std.testing.expect(!h.snared());
     try std.testing.expectApproxEqAbs(rate, h.moveRate(), 1e-4);
     std.debug.print("\n  net: {d:.2} s of held feet, then the walk comes back at {d:.2}\n", .{ @as(f32, 1.35), h.moveRate() });
+}
+
+test "A SNARE ENDS AT THE FIRE AND CANNOT FOLLOW HIM INTO A FRESH RUN" {
+    var h = testHero();
+    h.snareFor(1.35);
+    h.sit(true, h.pos, h.facing);
+    h.sit(false, h.pos, h.facing);
+    try std.testing.expect(h.moveRate() > 0);
+
+    h.snareFor(1.35);
+    h.held = true;
+    h.respawnNow();
+    h.held = false;
+    h.startRoll(v3(0, 0, 1));
+    try std.testing.expect(h.rolling);
 }
 
 test "WOKEN, HE IS NOT STILL REELING — the stun a sleep holds ends with his stagger" {

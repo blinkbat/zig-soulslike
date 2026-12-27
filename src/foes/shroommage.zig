@@ -1,3 +1,5 @@
+const art = @import("foeart.zig");
+const propart = @import("../props/propart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -469,10 +471,8 @@ pub const Mage = struct {
     }
 
     fn stateStep(self: *Mage, dt: f32, hero: rl.Vector3, bounds: f32) void {
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
 
         self.elapsed += dt;
         self.t += dt;
@@ -744,7 +744,7 @@ pub const Mage = struct {
         }, facingDeg, self.pos);
 
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, SOLES);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, SOLES);
         }
         self.poseUpper(&wx, dk, stun, dead, pel.prot);
         self.xf = wx;
@@ -777,7 +777,7 @@ pub const Mage = struct {
         setLocal(wx, CAP, rest, mul3(
             rx(self.headPitch * 0.70 + 17.0 * dk - 30.0 * stun),
             ry(-0.5 * prot),
-            rz(wonk * 1.4 - 1.3 * swyLag - 0.9 * nod),
+            rz(wonk * 1.4 - 1.3 * swyLag - 0.9 * nod + 5.0 * (1 - dk) * art.glance(self.elapsed * 0.6, self.seed)),
         ));
 
         if (dead) heromod.deadLegs(wx, rest, dk);
@@ -864,7 +864,7 @@ fn buildBones() [N]rl.Mesh {
 }
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addBlob(v3(0, -0.005 * H, 0), v3(0.105 * H, 0.075 * H, 0.088 * H), 9, 6, CLOAK);
     b.addBlob(v3(0, 0.030 * H, 0.004 * H), v3(0.100 * H, 0.016 * H, 0.086 * H), 8, 5, CORD);
@@ -872,14 +872,14 @@ fn pelvisMesh() rl.Mesh {
 }
 
 fn lumbarMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addCapsule(v3(0, 0, 0), v3(0, 0.085 * H, 0), 0.098 * H, 0.108 * H, 9, CLOAK);
     return b.toMesh();
 }
 
 fn chestMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x3F17);
     b.setMat(.cloth);
     b.addBlob(v3(0, 0.045 * H, 0.004 * H), v3(0.132 * H, 0.098 * H, 0.108 * H), 10, 7, CLOAK);
@@ -901,7 +901,7 @@ fn chestMesh() rl.Mesh {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(0, 0.040 * H, 0), 0.046 * H, 0.052 * H, 8, FLESH);
     return b.toMesh();
@@ -915,16 +915,17 @@ comptime {
 }
 
 fn capMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x9C4B);
     b.setMat(.skin);
-    b.addBlob(v3(0, 0.072 * H, 0.004 * H), v3(RIM, 0.090 * H, RIM * 0.94), 11, 9, CAP_COL);
+    art.mottled(&b, v3(0, 0.072 * H, 0.004 * H), v3(RIM, 0.090 * H, RIM * 0.94), 17, 32, CAP_DK, rgba(134, 31, 8, 255), 9);
+    art.ruff(&b, v3(0, 0.042 * H, 0), RIM * 0.64, RIM * 0.59, GILL, rgba(136, 83, 40, 255), .{ .count = 31, .seed = 489, .reach = RIM * 0.30, .fall = 0.064 * H, .width = 0.015 * H });
     b.addBlob(v3(0.016 * H, 0.114 * H, -0.012 * H), v3(RIM * 0.56, 0.052 * H, RIM * 0.53), 8, 6, CAP_COL);
     b.addBlob(v3(0, 0.042 * H, 0.006 * H), v3(RIM * 0.90, 0.022 * H, RIM * 0.85), 7, 7, GILL);
-    b.addBlob(v3(0, 0.018 * H, 0.048 * H), v3(RIM * 0.50, 0.036 * H, RIM * 0.36), 7, 6, GILL);
+    b.addBlob(v3(0, -0.002 * H, RIM * 0.51), v3(RIM * 0.51, 0.046 * H, RIM * 0.34), 10, 16, GILL);
     b.setMat(.plain);
-    b.addBlob(v3(RIM * 0.24, 0.022 * H, RIM * 0.56), v3(0.016 * H, 0.013 * H, 0.011 * H), 5, 5, EYE);
-    b.addBlob(v3(-RIM * 0.22, 0.020 * H, RIM * 0.56), v3(0.015 * H, 0.012 * H, 0.011 * H), 5, 5, EYE);
+    b.addBlob(v3(RIM * 0.24, -0.013 * H, RIM * 0.79), v3(0.016 * H, 0.013 * H, 0.011 * H), 5, 5, EYE);
+    b.addBlob(v3(-RIM * 0.22, -0.011 * H, RIM * 0.79), v3(0.015 * H, 0.012 * H, 0.011 * H), 5, 5, EYE);
     b.setMat(.skin);
     var w: u32 = 0;
     while (w < 11) : (w += 1) {
@@ -944,40 +945,21 @@ fn capMesh() rl.Mesh {
 }
 
 fn cloakMesh() rl.Mesh {
-    var b = Builder.init();
-    var rng = mathx.Rng.init(0x1D55);
+    var b = Builder.figure();
     b.setMat(.cloth);
-    const top = 0.075 * H;
-    const bot = -0.022 * H - REST[ROOT].y;
-    const waist = -0.16 * REST[ROOT].y;
-    const knee = -0.58 * REST[ROOT].y;
-    skirt(&b, v3(0, top, 0), 0.112 * H, top - waist, 0.104 * H, 11, CLOAK, &rng);
-    skirt(&b, v3(0, waist, 0), 0.104 * H, waist - knee, 0.122 * H, 12, HEM, &rng);
-    skirt(&b, v3(0, knee, 0), 0.122 * H, knee - bot, 0.156 * H, 13, HEM, &rng);
+    propart.clothInto(&b, &.{
+        .{ 0.005, -0.525, -0.018, 0.203, 0.192 },
+        .{ -0.003, -0.420, -0.006, 0.180, 0.166 },
+        .{ 0, -0.285, 0.002, 0.153, 0.152 },
+        .{ 0, -0.106, 0.001, 0.136, 0.135 },
+        .{ 0, -0.014, 0, 0.147, 0.141 },
+        .{ 0, 0.071, 0, 0.129, 0.128 },
+    }, 0x1D55, HEM, CLOAK_LT, .{ .sides = 32, .ragged = true, .fold = 0.068, .scale = H });
     return b.toMesh();
 }
 
-/// One band of the cloak: a ring of overlapping vertical folds from `r0` to `r1` over `drop`. AUTHORED AS FOLDS AND NOT AS A CONE — a turned surface reads as a lampshade however good the colour is.
-fn skirt(b: *Builder, at: rl.Vector3, r0: f32, drop: f32, r1: f32, n: u32, col: rl.Color, rng: *mathx.Rng) void {
-    var i: u32 = 0;
-    while (i < n) : (i += 1) {
-        const a = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n)) * std.math.tau + rng.range(-0.09, 0.09);
-        const wob = rng.range(0.90, 1.12);
-        const ca = mathx.cosf(a);
-        const sa = mathx.sinf(a);
-        b.addCapsule(
-            v3(at.x + ca * r0, at.y, at.z + sa * r0),
-            v3(at.x + ca * r1 * wob, at.y - drop, at.z + sa * r1 * wob),
-            r0 * 0.34,
-            r1 * 0.36 * wob,
-            5,
-            col,
-        );
-    }
-}
-
 fn thighMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.cloth);
     const len = REST[HIPL].y - REST[KNEEL].y;
@@ -986,7 +968,7 @@ fn thighMesh(seed: u64) rl.Mesh {
 }
 
 fn shinMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.skin);
     const len = REST[KNEEL].y - REST[ANKL].y;
@@ -995,7 +977,7 @@ fn shinMesh(seed: u64) rl.Mesh {
 }
 
 fn bootMesh(side: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.skin);
     b.addBlob(v3(side * 0.004 * H, -0.020 * H, 0.058 * H), v3(0.054 * H, 0.026 * H, 0.098 * H), 8, 5, FLESH);
@@ -1009,7 +991,7 @@ fn bootMesh(side: f32, seed: u64) rl.Mesh {
 }
 
 fn upperArmMesh(side: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.cloth);
     const len = mathx.lenV(mathx.subV(REST[SHL], REST[ELL]));
@@ -1019,7 +1001,7 @@ fn upperArmMesh(side: f32, seed: u64) rl.Mesh {
 }
 
 fn forearmMesh(side: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.cloth);
     const len = mathx.lenV(mathx.subV(REST[ELL], REST[WRL]));
@@ -1029,7 +1011,7 @@ fn forearmMesh(side: f32, seed: u64) rl.Mesh {
 }
 
 fn handMesh(side: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.skin);
     b.addBlob(v3(0, -0.026 * H, 0.010 * H), v3(0.030 * H, 0.034 * H, 0.028 * H), 6, 5, FLESH);
@@ -1051,7 +1033,7 @@ fn handMesh(side: f32, seed: u64) rl.Mesh {
 }
 
 pub fn emberMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addBlob(mathx.zero3, v3(BALL_R, BALL_R, BALL_R), 8, 12, mathx.withAlpha(FIRE_EDGE, 110));
     b.addBlob(mathx.zero3, v3(BALL_CORE, BALL_CORE, BALL_CORE), 7, 10, mathx.withAlpha(FIRE_CORE, 36));

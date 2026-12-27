@@ -1106,7 +1106,7 @@ const FOE_COLS = [_]Col{
     .{ .name = "poise", .hi = 400, .step = 1, .ratio = true, .tip = "What a stroke has to beat to flinch it" },
     .{ .name = "stance", .hi = 600, .step = 1, .ratio = true, .tip = "What has to be broken for a critical" },
     .{ .name = "souls", .hi = 20000, .step = 10, .int = true, .tip = "What the body is worth" },
-    .{ .name = "aggro", .hi = 80, .step = 0.5, .tip = "Metres at which it notices you" },
+    .{ .name = "aggro", .hi = 80, .step = 0.5, .tip = "Metres at which it notices you. Variants in the same family share this setting." },
     .{ .name = "flinch", .hi = 1, .step = 0.02, .ratio = true, .tip = "The share of its stance one flinch bills. 0.40 is three flinches to a stagger, 0.25 is four, 0 is a body flinches alone never break" },
 };
 

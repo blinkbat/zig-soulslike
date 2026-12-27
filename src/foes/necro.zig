@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -593,11 +594,9 @@ pub const Necro = struct {
         self.justDied = false;
         self.raised = false;
         self.parried = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
                 // A rooted body still finishes the arc it is already in — held mid-air it would hang there.
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.elapsed += dt;
         self.t += dt;
         self.vit.tick(dt);
@@ -931,7 +930,7 @@ pub const Necro = struct {
         }, facingDeg, self.pos);
 
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         }
         self.poseUpper(&wx, dk, prot);
         if (dead) heromod.deadLegs(&wx, self.rest, dk);
@@ -970,7 +969,7 @@ pub const Necro = struct {
         setLocal(wx, SKULL, rest, mul3(
             rx(headPitch * 0.65 + 18.0 * dk),
             ry(self.posed[C_HYAW] - 0.5 * prot),
-            rz(wonk - 1.2 * swyLag - 0.8 * nod),
+            rz(wonk - 1.2 * swyLag - 0.8 * nod + 5.5 * (1 - dk) * art.glance(self.elapsed * 0.57, self.seed)),
         ));
 
         const swing = -11.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -1425,7 +1424,7 @@ const STAFF_FOOT = STAFF_PATH[0];
 const STAFF_HEAD = STAFF_PATH[STAFF_SEGS];
 
 fn staffMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(6607);
     const p = STAFF_PATH;
 
@@ -1463,11 +1462,12 @@ fn staffMesh() rl.Mesh {
 }
 
 fn chestMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addBlob(v3(0, -0.012 * H, 0), v3(0.072 * H, 0.082 * H, 0.056 * H), 5, 13, ROBE);
     b.addBlob(v3(0, 0.048 * H, 0), v3(0.082 * H, 0.052 * H, 0.060 * H), 5, 13, ROBE_LT);
     // THE YOKE, and without it the arms hang in mid-air: `restHumanoid` puts the shoulder joints at +/-0.117-H while this chest is 0.072-H across. The ONE place this creature may carry width.
+    art.ruff(&b, v3(0, 0.085 * H, 0), 0.061 * H, 0.045 * H, ROBE_DK, RIME_ALB_LT, .{ .count = 25, .seed = 716, .reach = 0.112 * H, .fall = 0.128 * H, .width = 0.027 * H, .sweep = -0.82 });
     const shx = SHOULDER_HALF * H;
     const shy = (0.818 - 0.760) * H;
     b.addCapsule(v3(-shx, shy, 0), v3(shx, shy, 0), 0.030 * H, 0.030 * H, 10, ROBE);
@@ -1489,7 +1489,7 @@ const MANTLE_RINGS = [_][5]f32{
 };
 
 fn abdomenMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addBlob(v3(0, -0.004 * H, 0), v3(0.066 * H, 0.086 * H, 0.055 * H), 5, 12, ROBE);
     b.addBlob(v3(0, 0.048 * H, 0), v3(0.070 * H, 0.056 * H, 0.057 * H), 5, 11, ROBE);
@@ -1509,7 +1509,7 @@ const WAIST_RINGS = [_][5]f32{
 };
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addBlob(v3(0, 0.010 * H, 0), v3(0.060 * H, 0.070 * H, 0.052 * H), 5, 12, ROBE);
     return b.toMesh();
@@ -1528,7 +1528,7 @@ const HEM_RINGS = [_][5]f32{
 };
 
 fn hemMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(7717);
     b.setMat(.cloth);
     propart.clothInto(&b, &HEM_RINGS, 0x7717, HEM, ROBE, .{ .sides = 26, .fold = 0.032, .ragged = true, .hemLo = -0.026, .hemHi = 0.014, .scale = H, .mix = 0.35 });
@@ -1565,7 +1565,7 @@ fn hemRingAt(y: f32) [5]f32 {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     var i: i32 = 0;
     while (i < 5) : (i += 1) {
@@ -1577,7 +1577,7 @@ fn neckMesh() rl.Mesh {
 }
 
 fn helmMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(5153);
     b.setMat(.plain);
     b.addBlob(v3(0, 0.014 * H, 0.002 * H), v3(0.046 * H, 0.052 * H, 0.052 * H), 7, 16, BONE_DK);
@@ -1618,14 +1618,14 @@ fn helmMesh() rl.Mesh {
 }
 
 fn thighMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addCapsule(v3(0, 0, 0), v3(0, -heromod.SEG_THIGH * H, 0), 0.044 * H, 0.036 * H, 10, ROBE_DK);
     return b.toMesh();
 }
 
 fn shankMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addCapsule(v3(0, 0, 0), v3(0, -0.090 * H, 0), 0.034 * H, 0.028 * H, 10, ROBE_DK);
     b.setMat(.plain);
@@ -1643,7 +1643,7 @@ const SLEEVE_RINGS = [_][5]f32{
 };
 
 fn sleeveMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addBlob(v3(0, 0.002 * H, 0), v3(0.024 * H, 0.026 * H, 0.024 * H), 5, 11, ROBE);
     b.addCapsule(v3(0, 0, 0), v3(0, -heromod.SEG_UPARM * H, 0), 0.021 * H, 0.024 * H, 9, ROBE);
@@ -1652,7 +1652,7 @@ fn sleeveMesh() rl.Mesh {
 }
 
 fn forearmMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addBlob(v3(0, 0, 0), v3(0.028 * H, 0.026 * H, 0.028 * H), 4, 10, ROBE);
     b.addCapsule(v3(0, 0, 0), v3(0, -0.070 * H, 0), 0.025 * H, 0.030 * H, 9, ROBE);
@@ -1662,7 +1662,7 @@ fn forearmMesh() rl.Mesh {
 }
 
 fn handMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(2801);
     b.setMat(.plain);
     // THE CARPUS. The forearm's bones stop AT the wrist joint (y = 0) and the palm rides 0.05-H below and 0.02-H forward of it; without this the hand hung in the gap.

@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -397,10 +398,8 @@ pub const Slime = struct {
         self.parried = false;
         self.justDied = false;
         self.deflect.tick(dt);
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -596,7 +595,11 @@ pub const Slime = struct {
         self.xf[BODY] = root;
         const drift = 0.035 * H * mathx.sinf(self.elapsed * 0.9 + self.seed * 7.0);
         const pull = PINCH_PULL * pinch * H;
-        self.xf[NUC] = mul(tr(REST[NUC].x + drift + pull, REST[NUC].y, REST[NUC].z + drift * 0.6), root);
+        const beat = mathx.sinf(self.elapsed * 3.4 + self.seed * 8.1);
+        const float = mathx.sinf(self.elapsed * 1.89 + self.seed * 5.6);
+        const height = 1.0 + 0.10 * beat - 0.16 * stun;
+        const spread = 1.0 / @sqrt(height);
+        self.xf[NUC] = mul3(scaleM(spread, height, spread), tr(REST[NUC].x + drift + pull, REST[NUC].y + 0.021 * H * float, REST[NUC].z + drift * 0.6), root);
         // Off the bill's frame: `root` carries the lash lean.
         const base = foe.markOn(root, REST[PROT]);
         self.xf[PROT] = mul3(scaleM(fs, fs, fs * mathx.maxF(1e-3, self.ext)), ry(mathx.degrees(self.facing)), tr(base.x, base.y, base.z));
@@ -615,27 +618,39 @@ fn buildBones() [N]rl.Mesh {
     var out: [N]rl.Mesh = undefined;
     var rng = mathx.Rng.init(0x511E);
 
-    var body = Builder.init();
+    var body = Builder.figure();
     body.setMat(.skin);
     // The lobes stand a few PERCENT of the radius PROUD, not sunk: at 0.40 H sunk they caught no normal of their own.
     const R = 0.40 * H;
-    body.addBlob(v3(0.02 * H, 0.33 * H, -0.01 * H), v3(R * rng.range(0.96, 1.10), 0.33 * H, R * rng.range(0.92, 1.06)), 13, 9, JELLY);
+    const shell = v3(R * rng.range(0.96, 1.10), 0.33 * H, R * rng.range(0.92, 1.06));
+    const center = v3(0.02 * H, 0.33 * H, -0.01 * H);
+    art.mottled(&body, center, shell, 22, 34, JELLY, rgba(10, 58, 37, 235), 8);
+    for (0..28) |_| {
+        const h = rng.range(-0.28, 0.91);
+        const ring = @sqrt(1 - h * h);
+        const a = rng.angle();
+        const normal = v3(ring * @cos(a), h, ring * @sin(a));
+        const point = mathx.addV(center, v3(shell.x * normal.x, shell.y * h, shell.z * normal.z));
+        const r = rng.range(0.012, 0.047) * H;
+        body.addBlob(mathx.subV(point, mathx.scaleV(normal, r * 0.60)), v3(r, r, r), 6, 10, if (rng.float() < 0.32) rgba(31, 94, 53, 222) else JELLY_WET);
+        body.addBlob(mathx.addV(point, mathx.scaleV(normal, r * 0.30)), v3(r * 0.23, r * 0.19, r * 0.21), 4, 7, rgba(92, 172, 112, 208));
+    }
     // The widest point is LOW but INSIDE the silhouette: proud of it at 1.06 R the ring reads as a plate, not a sag.
-    body.addBlob(v3(0, 0.13 * H, 0), v3(R * 0.99, 0.13 * H, R * 0.97), 13, 6, JELLY_DK);
+    art.mottled(&body, v3(0, 0.13 * H, 0), v3(R * 0.99, 0.13 * H, R * 0.97), 12, 30, JELLY_DK, JELLY, 5);
     body.addBlob(v3(0.21 * H, 0.28 * H, -0.13 * H), v3(0.21 * H, 0.18 * H, 0.20 * H), 8, 7, JELLY_LT);
     body.addBlob(v3(-0.19 * H, 0.21 * H, 0.15 * H), v3(0.17 * H, 0.14 * H, 0.16 * H), 8, 7, JELLY_LT);
     body.addBlob(v3(-0.05 * H, 0.44 * H, -0.19 * H), v3(0.15 * H, 0.13 * H, 0.14 * H), 8, 7, JELLY_DK);
-    body.addBlob(v3(0.06 * H, 0.50 * H, 0.17 * H), v3(0.16 * H, 0.14 * H, 0.15 * H), 8, 7, JELLY_WET);
+    art.mottled(&body, v3(0.06 * H, 0.48 * H, 0.17 * H), v3(0.16 * H, 0.14 * H, 0.15 * H), 10, 15, JELLY_WET, rgba(10, 62, 39, 236), 5);
     out[BODY] = body.toMesh();
 
-    var nuc = Builder.init();
+    var nuc = Builder.figure();
     nuc.setMat(.skin);
-    nuc.addBlob(mathx.zero3, v3(0.13 * H, 0.12 * H, 0.13 * H), 9, 7, NUCLEUS);
+    nuc.addBlob(mathx.zero3, v3(0.13 * H, 0.12 * H, 0.13 * H), 11, 17, NUCLEUS);
     out[NUC] = nuc.toMesh();
 
     // Along +Z at FULL length so one Z scale is the whole telescope, and the axis STAYS STRAIGHT because the bill is a
     // straight segment down the facing. A 0.115 -> 0.085 taper over 1.9 m is invisible, so the profile carries it instead.
-    var prot = Builder.init();
+    var prot = Builder.figure();
     prot.setMat(.skin);
     const L = PROT_LEN;
     const seg = [_]struct { z: f32, r: f32 }{

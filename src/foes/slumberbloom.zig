@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -5,7 +6,6 @@ const mathx = @import("../core/mathx.zig");
 const combat = @import("../play/combat.zig");
 const foe = @import("foe.zig");
 const wf = @import("../world/worldfmt.zig");
-const sfx = @import("../core/audio.zig");
 
 const v3 = mathx.v3;
 const rgba = mathx.rgba;
@@ -248,10 +248,8 @@ pub const Bloom = struct {
             return;
         }
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.elapsed += dt;
         self.t += dt;
         self.vit.tick(dt);
@@ -482,13 +480,14 @@ pub const Bloom = struct {
         for (0..GILL_N) |i| {
             const b = GILL_0 + i;
             const fi: f32 = @floatFromInt(i);
-            const droop = lerpF(-74.0, GILL_DROOP[i], mathx.clampF(self.open, 0, 1.3));
+            const ripple = mathx.sinf(self.elapsed * 1.87 - fi * std.math.tau / GILL_N);
+            const droop = lerpF(-74.0, GILL_DROOP[i] + 6.0 * ripple, mathx.clampF(self.open, 0, 1.3));
             const flutter = mathx.sinf((self.elapsed + self.seed * 4.0) * (1.7 + 0.29 * fi) * std.math.tau) * 3.2 * self.vent;
             const a = std.math.tau * fi / GILL_N;
             self.xf[b] = placeAt(REST[b], mul3(
-                ry(mathx.degrees(a)),
-                rx(droop + flutter),
                 scaleM(1, 1, 1.0 + 0.10 * self.swell),
+                rx(droop + flutter),
+                ry(90 - mathx.degrees(a)),
             ), self.xf[STIPE_B]);
         }
     }
@@ -504,16 +503,23 @@ fn buildMeshes() [N]rl.Mesh {
 }
 
 fn emptyMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plant);
     b.addBlob(mathx.zero3, v3(0.004, 0.004, 0.004), 3, 4, STIPE_DK);
     return b.toMesh();
 }
 
 fn stipeMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB100);
     b.setMat(.plant);
+    for (REST[GILL_0..][0..GILL_N]) |joint| {
+        const rib = v3(joint.x * 0.57, joint.y + 0.079 * H, joint.z * 0.57);
+        b.addCapsule(v3(0, GILL_Y, 0), joint, 0.063 * H, 0.036 * H, 10, STIPE_DK);
+        b.addCapsule(rib, joint, 0.065 * H, 0.034 * H, 10, CAP_SKIN_DK);
+    }
+    art.mottled(&b, v3(0, 0.006 * H, 0), v3(0.205 * H, STIPE_Y, 0.186 * H), 7, 15, MYCEL, STIPE, 5);
+    art.ruff(&b, v3(0, 0.065 * H, 0), 0.092 * H, 0.088 * H, STIPE_DK, CAP_SKIN_DK, .{ .count = 13, .seed = 517, .reach = 0.18 * H, .fall = 0.097 * H, .width = 0.064 * H });
     const segs: f32 = 4;
     var y: f32 = 0;
     var cx: f32 = 0;
@@ -521,21 +527,21 @@ fn stipeMesh() rl.Mesh {
     const lean = rng.angle();
     var i: f32 = 0;
     while (i < segs) : (i += 1) {
-        const t = i / (segs - 1);
+        const t = i / segs;
         const h = 0.56 * H / segs;
-        const r0 = lerpF(0.115, 0.082, t) * H * rng.range(0.94, 1.06);
+        const r0 = lerpF(0.115, 0.082, t) * H;
         const r1 = lerpF(0.115, 0.082, t + 1.0 / segs) * H;
-        b.addCapsule(
+        b.addCylinder(
             v3(cx, y, cz),
             v3(cx + mathx.cosf(lean) * 0.010 * H, y + h, cz + mathx.sinf(lean) * 0.010 * H),
             r0,
             r1,
             11,
-            if (@mod(i, 2) == 0) STIPE else STIPE_DK,
+            STIPE,
         );
         y += h;
-        cx += mathx.cosf(lean) * 0.010 * H + rng.signed() * 0.006 * H;
-        cz += mathx.sinf(lean) * 0.010 * H + rng.signed() * 0.006 * H;
+        cx += mathx.cosf(lean) * 0.010 * H;
+        cz += mathx.sinf(lean) * 0.010 * H;
     }
     b.addBlob(v3(0, 0.014 * H, 0), v3(0.26 * H, 0.028 * H, 0.23 * H), 3, 11, MYCEL);
     var m: usize = 0;
@@ -567,10 +573,11 @@ fn stipeMesh() rl.Mesh {
 }
 
 fn bulbMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB101);
     b.setMat(.plant);
-    b.addBlob(mathx.zero3, v3(0.235 * H, 0.200 * H, 0.222 * H), 6, 13, CAP_SKIN);
+    art.mottled(&b, mathx.zero3, v3(0.235 * H, 0.200 * H, 0.222 * H), 18, 30, CAP_SKIN_DK, rgba(57, 49, 98, 255), 7);
+    art.ruff(&b, v3(0, -0.048 * H, 0), 0.166 * H, 0.161 * H, CAP_SKIN, HAZE, .{ .count = 15, .seed = 1912, .reach = 0.122 * H, .fall = -0.253 * H, .width = 0.065 * H, .sweep = 0.73 });
     b.addBlob(v3(rng.signed() * 0.012 * H, 0.070 * H, rng.signed() * 0.010 * H), v3(0.185 * H, 0.135 * H, 0.176 * H), 5, 12, CAP_BLOOM);
     b.addBlob(v3(0, -0.085 * H, 0.010 * H), v3(0.196 * H, 0.100 * H, 0.186 * H), 5, 11, CAP_SKIN_DK);
     b.addCylinder(v3(0, 0.120 * H, 0), v3(0, 0.168 * H, 0), 0.070 * H, 0.086 * H, 11, CAP_SKIN_DK);
@@ -594,39 +601,14 @@ fn bulbMesh() rl.Mesh {
 }
 
 fn gillMesh(len: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.plant);
     const L = len * H;
-    b.addCapsule(mathx.zero3, v3(0, 0, L), 0.036 * H, 0.024 * H, 7, CAP_SKIN_DK);
-    b.addBlob(v3(0, 0, L), v3(0.030 * H, 0.020 * H, 0.026 * H), 3, 7, CAP_SKIN);
-    const segs = 4;
-    var i: usize = 0;
-    while (i < segs) : (i += 1) {
-        const t0 = @as(f32, @floatFromInt(i)) / segs;
-        const t1 = @as(f32, @floatFromInt(i + 1)) / segs;
-        const zc = L * (t0 + t1) * 0.5;
-        const drop = lerpF(0.072, 0.026, (t0 + t1) * 0.5) * H * rng.range(0.9, 1.1);
-        b.addBox(
-            v3(0, -0.010 * H - drop, zc),
-            v3(0.009 * H, 0, 0),
-            v3(0, drop, 0),
-            v3(0, 0, L * (t1 - t0) * 0.5),
-            if (i % 2 == 0) GILL_PALE else GILL_DEEP,
-        );
-    }
-    for ([_]f32{ -1.0, 1.0 }) |side| {
-        const from = rng.range(0.34, 0.52);
-        const to = rng.range(0.78, 0.96);
-        const drop = rng.range(0.030, 0.052) * H;
-        b.addBox(
-            v3(side * rng.range(0.026, 0.042) * H, -0.010 * H - drop, L * (from + to) * 0.5),
-            v3(0.008 * H, 0, 0),
-            v3(0, drop, 0),
-            v3(0, 0, L * (to - from) * 0.5),
-            GILL_DEEP,
-        );
-    }
+    const bend = v3(rng.signed() * 0.024 * H, -0.045 * H, L * 0.55);
+    const end = v3(0, 0, L);
+    art.plume(&b, mathx.zero3, bend, end, v3(rng.range(0.064, 0.091) * H, 0, 0), CAP_SKIN_DK, HAZE);
+    art.plume(&b, mathx.zero3, bend, end, v3(0, -0.056 * H, 0), GILL_DEEP, GILL_PALE);
     return b.toMesh();
 }
 
@@ -787,6 +769,10 @@ test "the six lobes are SIX, not one plate — no two the same length or droop" 
     var hi: f32 = -1e9;
     for (0..GILL_N) |i| {
         const tip = rl.math.vector3Transform(v3(0, 0, GILL_LEN[i] * H), b.xf[GILL_0 + i]);
+        const joint = foe.markOn(b.xf[GILL_0 + i], mathx.zero3);
+        const radial = mathx.subV(joint, foe.markOn(b.xf[STIPE_B], v3(0, GILL_Y, 0)));
+        const arm = mathx.subV(tip, joint);
+        try std.testing.expect(arm.y < 0 and arm.x * radial.x + arm.z * radial.z > 0);
         lo = mathx.minF(lo, tip.y);
         hi = mathx.maxF(hi, tip.y);
     }

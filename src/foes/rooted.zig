@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -7,7 +8,7 @@ const combat = @import("../play/combat.zig");
 const foe = @import("foe.zig");
 const wf = @import("../world/worldfmt.zig");
 const sfx = @import("../core/audio.zig");
-const art = @import("../props/propart.zig");
+const propart = @import("../props/propart.zig");
 const wood = @import("../props/propwood.zig");
 
 const v3 = mathx.v3;
@@ -23,11 +24,11 @@ const mul3 = mathx.mul3;
 const scaleM = mathx.scaleM;
 const lerpF = mathx.lerpF;
 
-const BARK_OLD = art.BARK_OLD;
-const BARK_DK = art.BARK_DK;
-const TIMBER = art.TIMBER;
-const TIMBER_DK = art.TIMBER_DK;
-const MOSS_DK = art.MOSS_DK;
+const BARK_OLD = propart.BARK_OLD;
+const BARK_DK = propart.BARK_DK;
+const TIMBER = propart.TIMBER;
+const TIMBER_DK = propart.TIMBER_DK;
+const MOSS_DK = propart.MOSS_DK;
 const EYE_DIM = rgba(120, 42, 14, 255);
 const EYE_LIT = rgba(255, 132, 42, 255);
 const SPLINTER = rgba(84, 66, 44, 235);
@@ -327,10 +328,8 @@ pub const Rooted = struct {
         }
         self.justDied = false;
         self.parried = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.elapsed += dt;
         self.t += dt;
         self.vit.tick(dt);
@@ -752,7 +751,7 @@ pub const Rooted = struct {
         }
         const heave = 22 * self.open;
         self.xf[CLAW_L] = mul(mul(rx(-heave), place(REST[CLAW_L])), root);
-        self.xf[CLAW_R] = mul(mul(rx(-heave * 0.7), place(REST[CLAW_R])), root);
+        self.xf[CLAW_R] = mul(mul(rx(-heave * 0.7 + 2.8 * art.glance(self.elapsed * 0.39, self.seed)), place(REST[CLAW_R])), root);
     }
 };
 
@@ -814,7 +813,7 @@ fn buildMeshes() [N]rl.Mesh {
 }
 
 fn baseMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x2007ED);
     b.setMat(.wood);
     b.addCapsule(v3(0, 0, 0), v3(0, 0.10 * H, 0), 0.78, 0.62, 14, BARK_OLD);
@@ -835,7 +834,7 @@ fn baseMesh() rl.Mesh {
     }
     b.setMat(.plant);
     var g: i32 = 0;
-    while (g < 4) : (g += 1) art.tuftInto(&b, &rng, rng.signed() * 1.4, rng.signed() * 1.4, 0.9);
+    while (g < 4) : (g += 1) propart.tuftInto(&b, &rng, rng.signed() * 1.4, rng.signed() * 1.4, 0.9);
     return b.toMesh();
 }
 
@@ -848,7 +847,7 @@ fn boleRadii(seg: usize) [2]f32 {
     return if (seg == 0) .{ 0.62, 0.44 } else .{ 0.42, 0.27 };
 }
 fn boleMesh(seg: usize) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x80BE + @as(u64, seg));
     b.setMat(.wood);
     const len: f32 = if (seg == 0) BOLE_Y else BOLE2_Y;
@@ -884,6 +883,7 @@ fn boleMesh(seg: usize) rl.Mesh {
         wood.deadLimbInto(&b, &rng, v3(0, y, 0), rng.angle(), rng.range(0.6, 1.2), rng.range(0.1, 0.35), 0.13, rng.intn(2));
     }
     if (seg == 1) {
+        art.ruff(&b, line[2], 0.14, 0.16, MOSS_DK, rgba(69, 60, 14, 255), .{ .count = 19, .seed = 346, .reach = 0.54, .fall = 1.12, .width = 0.123 });
         b.addBlob(v3(0, len - 0.02, 0), v3(0.24, 0.06, 0.24), 3, 7, TIMBER);
         var k: i32 = 0;
         while (k < 4) : (k += 1) {
@@ -905,7 +905,7 @@ fn boleMesh(seg: usize) rl.Mesh {
 }
 
 fn lidMesh(which: usize) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x11D0 + @as(u64, which));
     b.setMat(.wood);
     const w = 0.165 * rng.range(0.9, 1.1);
@@ -925,7 +925,7 @@ fn limbLine(limb: usize, seg: usize) [3]rl.Vector3 {
 }
 
 fn limbMesh(limb: usize, seg: usize) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x91B0 + @as(u64, limb) * 7 + @as(u64, seg));
     b.setMat(.wood);
     const line = limbLine(limb, seg);
@@ -954,7 +954,7 @@ fn limbMesh(limb: usize, seg: usize) rl.Mesh {
     return b.toMesh();
 }
 fn clawMesh(which: usize) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xC1A0 + @as(u64, which));
     b.setMat(.wood);
     const len: f32 = if (which == 0) 1.5 else 1.2;
@@ -1000,17 +1000,12 @@ pub const Grove = struct {
         hero: rl.Vector3,
         bounds: f32,
         blade: foe.Blade,
-        ctx: anytype,
-        comptime yank: fn (@TypeOf(ctx), rl.Vector3, f32) void,
     ) ?foe.Blow {
         var blow: ?foe.Blow = null;
         for (self.live()) |*t| {
             switch (t.update(dt, t.threat.aim(hero), bounds, blade)) {
                 .none => {},
-                .struck => |s| {
-                    foe.worseBlow(&blow, s.hit, t.pos, &t.threat);
-                    if (s.pull > 0) yank(ctx, t.pos, s.pull);
-                },
+                .struck => |s| foe.worsePull(&blow, s.hit, t.pos, &t.threat, s.pull),
             }
         }
         return blow;

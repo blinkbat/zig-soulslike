@@ -101,7 +101,6 @@ pub const Pickups = struct {
         self.near = null;
     }
 
-    /// Refuses an empty list, so `nloot > 0` stays the honest test for "this one is a drop".
     /// A FULL LIST RECYCLES A SPENT SLOT, ELSE THE UNTAKEN DROP FARTHEST PAST ITS KIND'S OWN `view` — body drops outlive a rest, so a list that only
     /// ever refused filled with purses he walked away from and then refused a boss's hoard. A glow he could still see is never overwritten.
     pub fn spawn(self: *Pickups, at: rl.Vector3, eye: rl.Vector3, kinds: []const item.Kind, gold: u32) void {

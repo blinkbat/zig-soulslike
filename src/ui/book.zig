@@ -199,11 +199,10 @@ fn resOf(l: Loadout, perk: ptree.Bonus) combat.Resists {
     return perk.res.plus(combat.resists(heromod.suitOf(l.worn).plate.res));
 }
 
-fn derive(l: Loadout, v: View) [ND]f32 {
+fn deriveWith(l: Loadout, v: View, perk: ptree.Bonus) [ND]f32 {
     const bow = heromod.handsHold(l.arm, l.off, .bow);
     const attacks = bow or heromod.armSwings(l.arm) or heromod.armSwings(l.off);
     const row = heromod.armRow(l.worn, if (bow) .hand_bow else heromod.swingSocket(l.arm, l.off));
-    const perk = v.tree.bonus();
     const sheet = sheetOf(l, perk);
     // As the live blow asks it (`Hero.swingArm`, `tierOf(.bow)`).
     const tier = v.tierOf(if (bow) .bow else heromod.meleeArmOf(l.arm, l.off) orelse l.arm);
@@ -233,7 +232,7 @@ fn derive(l: Loadout, v: View) [ND]f32 {
     d[@intFromEnum(Der.arc)] = if (guards) combat.GUARD_ARC * board.arc else 0;
     const armour = armourOf(l.worn) + perk.armour;
     d[@intFromEnum(Der.armour)] = armour;
-    d[@intFromEnum(Der.negate)] = 100.0 * (1.0 - combat.armourTaken(armour, heromod.ATK_HEAVY_HIT.dmg) / heromod.ATK_HEAVY_HIT.dmg);
+    d[@intFromEnum(Der.negate)] = 100.0 * combat.armourNegation(armour, heromod.ATK_HEAVY_HIT.dmg);
     const casts = heromod.handsHold(l.arm, l.off, .wand);
     d[@intFromEnum(Der.spell)] = if (casts) perk.spellDamage(l.spell, sheet) else 0;
     d[@intFromEnum(Der.spell_fp)] = if (casts) perk.castFp(l.spell) else 0;
@@ -454,11 +453,11 @@ fn slotFilled(s: SlotId, v: View) [:0]const u8 {
     };
 }
 
-fn slotTally(s: SlotId, v: View) ?u8 {
+fn slotTally(s: SlotId, v: View, perk: ptree.Bonus) ?u8 {
     if (wearOf(s) != null) return null;
     return switch (s) {
         .arrows => v.quiver.count(v.quiver.sel),
-        .sorcery => if (slotHas(.sorcery, v)) castsLeft(v.fp, v.spell, v) else null,
+        .sorcery => if (slotHas(.sorcery, v)) castsLeft(v.fp, v.spell, perk) else null,
         .left, .right, .left2, .right2 => null,
         else => if (quickAt(s, v)) |k| quickTally(k, v) else null,
     };
@@ -486,8 +485,8 @@ fn quickTally(k: item.Kind, v: View) u8 {
     return combat.quickCount(k, v.flasks, v.bag);
 }
 
-fn castsLeft(fp: f32, s: combat.Spell, v: View) u8 {
-    const cost = v.tree.bonus().castFp(s);
+fn castsLeft(fp: f32, s: combat.Spell, perk: ptree.Bonus) u8 {
+    const cost = perk.castFp(s);
     if (cost <= 0) return 0;
     return @intFromFloat(mathx.clampF(@floor(fp / cost), 0, 255));
 }
@@ -1358,11 +1357,12 @@ fn drawTabs(self: *const Book, card: Box) void {
 
 
 fn drawEquipment(self: *const Book, body: Box, v: View) void {
+    const perk = v.tree.bonus();
     const cols = equipCols(body);
     const inner = panel(cols[0], "");
     const cur = self.cur[idx(.equipment)];
     for (0..NSLOT) |i| {
-        drawSlot(self, slotRect(body, i), @enumFromInt(i), v, cur == i and self.picking == null);
+        drawSlot(self, slotRect(body, i), @enumFromInt(i), v, perk, cur == i and self.picking == null);
     }
     const on: SlotId = @enumFromInt(if (self.picking) |s| @intFromEnum(s) else cur);
     const name = slotFilled(on, v);
@@ -1379,21 +1379,26 @@ fn drawEquipment(self: *const Book, body: Box, v: View) void {
 
     var buf: [CAND_MAX]Cand = undefined;
     const cs = if (self.picking) |s| candidates(s, v, &buf) else buf[0..0];
-    if (self.picking) |s| drawPicker(self, cols[1], s, v);
     const cand: ?Cand = if (self.pick < cs.len) cs[self.pick] else null;
+    const base = inForce(v);
+    const now = deriveWith(base, v, perk);
+    const then = if (cand) |c| deriveWith(withCand(base, c, v), v, perk) else now;
+    if (self.picking) |s| drawPicker(self, cols[1], s, v, cs, perk, now, then);
     const box = derivedBox(body, cs.len);
     if (cand) |c| {
-        if (facing(v, c)) |f| return drawGearCompare(box, v, c, f);
+        if (facing(v, c)) |f| return drawGearCompare(box, v, c, f, perk, now, then);
     }
     if (self.picking == null) {
         if (browsing(on, v)) |f| {
             const says = saysHeld(pieceSays(f.now, f.nowSocket));
-            const parts = box.cutDown(cardBoxIn(box, v, f, says).h);
-            drawGearCard(parts[0], v, f, says);
-            return drawDerived(parts[1], v, cand);
+            const d = dialsOf(f.now, f.nowSocket, v, perk);
+            const shape = cardShape(d);
+            const parts = box.cutDown(cardBoxIn(box, shape, says).h);
+            drawGearCard(parts[0], d, shape, f, says);
+            return drawDerived(parts[1], v, cand, now, then);
         }
     }
-    drawDerived(box, v, cand);
+    drawDerived(box, v, cand, now, then);
 }
 
 fn derivedBox(body: Box, cands: usize) Box {
@@ -1403,7 +1408,7 @@ fn derivedBox(body: Box, cands: usize) Box {
     return .{ .x = col.x, .y = top.y + top.h + GUTTER, .w = col.w, .h = col.h - top.h - GUTTER };
 }
 
-fn drawSlot(self: *const Book, r: rl.Rectangle, s: SlotId, v: View, sel: bool) void {
+fn drawSlot(self: *const Book, r: rl.Rectangle, s: SlotId, v: View, perk: ptree.Bonus, sel: bool) void {
     const x: i32 = @intFromFloat(r.x);
     const y: i32 = @intFromFloat(r.y);
     const w: i32 = @intFromFloat(r.width);
@@ -1423,19 +1428,19 @@ fn drawSlot(self: *const Book, r: rl.Rectangle, s: SlotId, v: View, sel: bool) v
     if (pop > 0) rl.drawRectangleLinesEx(rect(x - 1, sy - 1, w + 2, h + 2), 2, mathx.withAlpha(uiart.GILT_BRIGHT, mathx.u8f(200.0 * pop)));
 
     const lift: f32 = if (sel) 2.0 - self.press * 3.0 else 0;
-    drawSlotArt(s, v, fi(x + @divTrunc(w, 2)), fi(sy + @divTrunc(h, 2)) - lift, fi(@min(w, h)) * 0.84);
+    drawSlotArt(s, v, perk, fi(x + @divTrunc(w, 2)), fi(sy + @divTrunc(h, 2)) - lift, fi(@min(w, h)) * 0.84);
 
-    if (slotTally(s, v)) |n| hud.tally(fmt("{d}", .{n}), x + w, sy + h, hud.SMALL, if (n > 0) uiart.TEXT_VALUE else uiart.BAD);
+    if (slotTally(s, v, perk)) |n| hud.tally(fmt("{d}", .{n}), x + w, sy + h, hud.SMALL, if (n > 0) uiart.TEXT_VALUE else uiart.BAD);
 }
 
-fn drawSlotArt(s: SlotId, v: View, cx: f32, cy: f32, px: f32) void {
+fn drawSlotArt(s: SlotId, v: View, perk: ptree.Bonus, cx: f32, cy: f32, px: f32) void {
     if (wearOf(s)) |w| return if (v.worn.at(w)) |k| itemart.drawHeld(k, cx, cy, px, true);
     switch (s) {
         .right => handArt(v.arm, v.worn, cx, cy, px),
         .left => if (v.offShown()) handArt(v.off, v.worn, cx, cy, px),
         .right2 => handArt(v.armAlt, v.worn, cx, cy, px),
         .left2 => handArt(v.offAlt, v.worn, cx, cy, px),
-        .sorcery => if (slotHas(.sorcery, v)) itemart.spellArt(v.spell, cx, cy, px, v.fp >= v.tree.bonus().castFp(v.spell)),
+        .sorcery => if (slotHas(.sorcery, v)) itemart.spellArt(v.spell, cx, cy, px, v.fp >= perk.castFp(v.spell)),
         // A shaft is drawn 0.3 of the box it is handed where a blade is 1.4, so it is given a bigger one.
         .arrows => itemart.arrow(cx, cy, px * 1.5, v.quiver.count(v.quiver.sel) > 0, v.quiver.sel == .fire),
         else => if (quickAt(s, v)) |k| itemart.drawHeld(k, cx, cy, px, quickTally(k, v) > 0),
@@ -1443,7 +1448,7 @@ fn drawSlotArt(s: SlotId, v: View, cx: f32, cy: f32, px: f32) void {
 }
 
 fn handArt(a: heromod.Armament, worn: heromod.Worn, cx: f32, cy: f32, px: f32) void {
-    itemart.heldArt(armPic(a), heromod.heldGear(a, worn), cx, cy, px);
+    itemart.heldArt(a, heromod.heldGear(a, worn), cx, cy, px);
 }
 
 const GDial = enum {
@@ -1688,8 +1693,7 @@ fn nowNameOf(f: Facing) [:0]const u8 {
 const HEADLINE_ROWS = [_]Der{ .light, .heavy, .elem, .spell, .quick, .ammo, .hp, .fp, .armour, .negate, .guard };
 const Headline = struct { text: [:0]const u8, good: bool };
 
-fn headline(c: Cand, v: View, base: Loadout, now: [ND]f32) ?Headline {
-    const then = derive(withCand(base, c, v), v);
+fn headline(now: [ND]f32, then: [ND]f32) ?Headline {
     var best: ?Der = null;
     var bestShare: f32 = 0;
     for (HEADLINE_ROWS) |k| {
@@ -1762,10 +1766,9 @@ fn pieceSays(k: ?item.Kind, socket: ?item.Wear) []const u8 {
     return emptyHanded(w);
 }
 
-fn dialsOf(k: ?item.Kind, socket: ?item.Wear, v: View) Dials {
+fn dialsOf(k: ?item.Kind, socket: ?item.Wear, v: View, perk: ptree.Bonus) Dials {
     var d = Dials{};
     const eq = equipIn(k, socket);
-    const perk = v.tree.bonus();
     switch (eq) {
         .none, .bind => {},
         .arm => |a| {
@@ -1790,7 +1793,7 @@ fn dialsOf(k: ?item.Kind, socket: ?item.Wear, v: View) Dials {
             if (pl.res.cold != 0) d.set(.res_cold, pl.res.cold);
             if (pl.res.lightning != 0) d.set(.res_lightning, pl.res.lightning);
             if (pl.res.chaos != 0) d.set(.res_chaos, pl.res.chaos);
-            if (pl.rate) |r| d.setAt(rateDial(combat.ailOfName(r.ail)), r.k * 100);
+            if (pl.rate) |r| d.setAt(rateDial(r.ail), r.k * 100);
             if (pl.move != 1) d.set(.walk, pl.move * 100);
         },
         .charm => |c| {
@@ -1857,13 +1860,10 @@ fn dialStr(u: Unit, x: ?f32) [:0]const u8 {
 const SHEET_ROWS_MAX: usize = 6;
 
 /// THE COMPARE, ER's way: the two names across the top, the candidate's tags under its own name, the piece's dials in sections with NOW, a chevron, THEN and the difference, then ON THE SHEET — every derived figure the swap moves, so a boon's +3 Strength is read as the damage it buys.
-fn drawGearCompare(box: Box, v: View, c: Cand, f: Facing) void {
+fn drawGearCompare(box: Box, v: View, c: Cand, f: Facing, perk: ptree.Bonus, now: [ND]f32, then: [ND]f32) void {
     const inner = panel(box, "");
-    const a = dialsOf(f.now, f.nowSocket, v);
-    const b = dialsOf(f.then, f.thenSocket, v);
-    const base = inForce(v);
-    const now = derive(base, v);
-    const then = derive(withCand(base, c, v), v);
+    const a = dialsOf(f.now, f.nowSocket, v, perk);
+    const b = dialsOf(f.then, f.thenSocket, v, perk);
 
     // ONLY THE DIALS THAT CHANGE, or appear, or go — a like-for-like swap (the dirk for the dirk) falls back to reading the piece whole, so the card is never blank.
     var show = [_]bool{false} ** NGD;
@@ -2005,8 +2005,7 @@ fn browsing(s: SlotId, v: View) ?Facing {
 
 const CardShape = struct { rows: usize, sections: usize };
 
-fn cardShape(v: View, f: Facing) CardShape {
-    const d = dialsOf(f.now, f.nowSocket, v);
+fn cardShape(d: Dials) CardShape {
     var out = CardShape{ .rows = 0, .sections = 0 };
     var last: ?GSection = null;
     for (0..NGD) |i| {
@@ -2021,8 +2020,7 @@ fn cardShape(v: View, f: Facing) CardShape {
     return out;
 }
 
-fn cardBoxIn(col: Box, v: View, f: Facing, says: [:0]const u8) Box {
-    const shape = cardShape(v, f);
+fn cardBoxIn(col: Box, shape: CardShape, says: [:0]const u8) Box {
     const rows: i32 = @intCast(@max(shape.rows, 1));
     const foot: i32 = if (says.len > 0) hud.proseH(says, col.w - 28, hud.HINT) + 12 else 0;
     const want = 28 + hud.lineH(hud.BODY) + 4 + tagRowH() + @as(i32, @intCast(shape.sections)) * sectH() + (hud.lineH(hud.SMALL) + 7) * rows + foot;
@@ -2030,10 +2028,8 @@ fn cardBoxIn(col: Box, v: View, f: Facing, says: [:0]const u8) Box {
     return .{ .x = col.x, .y = col.y, .w = col.w, .h = @min(want, room) };
 }
 
-fn drawGearCard(box: Box, v: View, f: Facing, says: [:0]const u8) void {
+fn drawGearCard(box: Box, d: Dials, shape: CardShape, f: Facing, says: [:0]const u8) void {
     const inner = panel(box, "");
-    const d = dialsOf(f.now, f.nowSocket, v);
-    const shape = cardShape(v, f);
 
     const capH = hud.lineH(hud.BODY) + 4;
     const foot: i32 = if (says.len > 0) hud.proseH(says, inner.w, hud.HINT) + 12 else 0;
@@ -2065,11 +2061,8 @@ fn drawGearCard(box: Box, v: View, f: Facing, says: [:0]const u8) void {
     _ = hud.prose(says, inner.x, footY, inner.w, hud.HINT, uiart.TEXT_HINT);
 }
 
-fn drawDerived(box: Box, v: View, cand: ?Cand) void {
+fn drawDerived(box: Box, v: View, cand: ?Cand, now: [ND]f32, then: [ND]f32) void {
     const inner = panel(box, "");
-    const base = inForce(v);
-    const now = derive(base, v);
-    const then = if (cand) |c| derive(withCand(base, c, v), v) else now;
 
     // TAKEN OFF THE ROTATING SCRATCH BEFORE THE ROWS RUN: `rowSays` builds through `fmt`, which cycles a 16-slot buffer, and the loop below spends 28 slots on `unitStr`.
     const says = saysOwn(if (cand) |c| candSays(c, v) else armSays(v.arm, v.off));
@@ -2086,36 +2079,11 @@ fn drawDerived(box: Box, v: View, cand: ?Cand) void {
     _ = hud.prose(says, inner.x, footY, inner.w, hud.HINT, uiart.TEXT_HINT);
 }
 
-comptime {
-    const A = @typeInfo(heromod.Armament).@"enum".fields;
-    const B = @typeInfo(itemart.Arm).@"enum".fields;
-    if (A.len != B.len) @compileError("book: hero.Armament and itemart.Arm have drifted in LENGTH");
-    for (A, B) |a, b| {
-        if (!std.mem.eql(u8, a.name, b.name)) {
-            @compileError("book: hero.Armament." ++ a.name ++ " faces itemart.Arm." ++ b.name ++
-                " — the two must stay name-for-name in order, or `armPic` maps a hand to the wrong picture");
-        }
-    }
-}
-
-pub fn armPic(a: heromod.Armament) itemart.Arm {
-    return switch (a) {
-        .sword => .sword,
-        .dagger => .dagger,
-        .club => .club,
-        .bow => .bow,
-        .bell => .bell,
-        .shield => .shield,
-        .wand => .wand,
-        .torch => .torch,
-    };
-}
-
 fn armSays(a: heromod.Armament, o: heromod.Armament) []const u8 {
     // Either cell: a bow in the left takes both hands exactly as one in the right does (`handsHold`).
     if (heromod.armTwoHanded(a) or heromod.armTwoHanded(o)) return "Both hands. No off-hand, no block.";
     if (o == .shield or a == .shield) return "Can guard.";
-    if (o == .wand or a == .wand) return "Casts on L1. Costs Focus, not stamina.";
+    if (o == .wand or a == .wand) return "Casting costs Focus.";
     if (o == .torch or a == .torch) return "Lights what you walk into. No block.";
     return "No block.";
 }
@@ -2124,11 +2092,11 @@ fn armCandSays(a: heromod.Armament) []const u8 {
     return switch (a) {
         .sword => "",
         .dagger => "Fastest in the kit. Least reach, least poise.",
-        .club => "Slowest, heaviest. R2 comes down overhead.",
+        .club => "Slowest, heaviest. Heavy blows come down overhead.",
         .bow => "Takes both hands.",
         .bell => "Summons what the scroll names. No attack.",
         .shield => "Can guard.",
-        .wand => "Casts on L1. Takes a hand.",
+        .wand => "Casts sorceries. Takes a hand.",
         .torch => "Lights the dark. No attack, no block.",
     };
 }
@@ -2154,14 +2122,11 @@ fn candSays(c: Cand, _: View) []const u8 {
     };
 }
 
-fn drawPicker(self: *const Book, col: Box, s: SlotId, v: View) void {
-    var buf: [CAND_MAX]Cand = undefined;
-    const cs = candidates(s, v, &buf);
+fn drawPicker(self: *const Book, col: Box, s: SlotId, v: View, cs: []const Cand, perk: ptree.Bonus, now: [ND]f32, selected: [ND]f32) void {
     const box = pickBox(col, cs.len);
     const step = pickStep(box, cs.len);
     const inner = panel(box, fmt("{s}  >", .{slotName(s)}));
     const base = inForce(v);
-    const now = derive(base, v);
     for (cs, 0..) |c, i| {
         const y = inner.y + @as(i32, @intCast(i)) * step;
         const on = self.pick == i;
@@ -2176,7 +2141,9 @@ fn drawPicker(self: *const Book, col: Box, s: SlotId, v: View) void {
         if (equipped(c, v)) {
             const tag = "EQUIPPED";
             hud.text(tag, right - hud.textW(tag, hud.TINY), y + 3, hud.TINY, mathx.withAlpha(uiart.GILT, 200));
-        } else if (headline(c, v, base, now)) |h| {
+        } else {
+            const then = if (on) selected else deriveWith(withCand(base, c, v), v, perk);
+            const h = headline(now, then) orelse continue;
             hud.text(h.text, right - hud.textW(h.text, hud.TINY), y + 3, hud.TINY, if (h.good) uiart.GOOD else uiart.BAD);
         }
     }
@@ -2272,14 +2239,15 @@ fn drawItemDetail(box: Box, kind: ?item.Kind, v: View) void {
 
 const RACK_CELL: i32 = 72;
 fn drawSpells(self: *const Book, body: Box, v: View) void {
+    const perk = v.tree.bonus();
     const cols = spellCols(body);
-    drawKnown(self, cols[0], v);
+    drawKnown(self, cols[0], v, perk);
     const rows = cols[1].cutDown(RACK_CELL + titleH() + 12 + hud.lineH(hud.TINY) + 22);
-    drawRack(rows[0], v);
-    drawSpellRead(self, rows[1], v);
+    drawRack(rows[0], v, perk);
+    drawSpellRead(self, rows[1], v, perk);
 }
 
-fn drawKnown(self: *const Book, col: Box, v: View) void {
+fn drawKnown(self: *const Book, col: Box, v: View, perk: ptree.Bonus) void {
     const inner = panel(col, fmt("SORCERIES    {d} of {d} carried", .{ carriedSpells(v), combat.SPELLS.len }));
     var y = inner.y;
     for (combat.SPELLS, 0..) |row, i| {
@@ -2292,7 +2260,7 @@ fn drawKnown(self: *const Book, col: Box, v: View) void {
             const mark = fmt("SLOT {s}", .{uiart.numeral(slot)});
             hud.text(mark, inner.right() - hud.textW(mark, hud.TINY), y + 4, hud.TINY, mathx.withAlpha(uiart.GILT, 220));
         } else {
-            const cost = fmt("{d:.0} FP", .{v.tree.bonus().castFp(row.spell)});
+            const cost = fmt("{d:.0} FP", .{perk.castFp(row.spell)});
             hud.text(cost, inner.right() - hud.textW(cost, hud.SMALL), y + 2, hud.SMALL, if (carried) uiart.TEXT_DIM else mathx.withAlpha(uiart.TEXT_DIM, 130));
         }
         y += spellStep();
@@ -2310,14 +2278,14 @@ fn carriedSpells(v: View) usize {
     return n;
 }
 
-fn drawRack(box: Box, v: View) void {
+fn drawRack(box: Box, v: View, perk: ptree.Bonus) void {
     const inner = panel(box, fmt("MEMORY    {d} of {d} slots", .{ v.mem.filled(), combat.MEM_SLOTS }));
     const gap: i32 = 14;
     var x = inner.x;
     for (0..combat.MEM_SLOTS) |i| {
         const held = v.mem.at(i);
         uiart.slot(x, inner.y, RACK_CELL, RACK_CELL, held != null);
-        if (held) |sp| itemart.spellArt(sp, fi(x + @divTrunc(RACK_CELL, 2)), fi(inner.y + @divTrunc(RACK_CELL, 2)), fi(RACK_CELL) * 0.78, v.fp >= v.tree.bonus().castFp(sp));
+        if (held) |sp| itemart.spellArt(sp, fi(x + @divTrunc(RACK_CELL, 2)), fi(inner.y + @divTrunc(RACK_CELL, 2)), fi(RACK_CELL) * 0.78, v.fp >= perk.castFp(sp));
         const lab = uiart.numeral(i);
         hud.text(lab, x + @divTrunc(RACK_CELL - hud.textW(lab, hud.TINY), 2), inner.y + RACK_CELL + 4, hud.TINY, mathx.withAlpha(uiart.TEXT_DIM, 200));
         x += RACK_CELL + gap;
@@ -2325,7 +2293,7 @@ fn drawRack(box: Box, v: View) void {
     if (v.mem.first() == null) hud.text("Nothing memorized.", x + 6, inner.y + @divTrunc(RACK_CELL, 2) - 8, hud.SMALL, uiart.BAD);
 }
 
-fn drawSpellRead(self: *const Book, box: Box, v: View) void {
+fn drawSpellRead(self: *const Book, box: Box, v: View, perk: ptree.Bonus) void {
     const row = combat.SPELLS[@min(self.cur[idx(.spells)], combat.SPELLS.len - 1)];
     const inner = panel(box, "");
     const plate = @min(@divTrunc(inner.w, 3), 150);
@@ -2336,12 +2304,11 @@ fn drawSpellRead(self: *const Book, box: Box, v: View) void {
     var y = inner.y + 2;
     hud.engraved(row.name, tx, y, hud.BODY, uiart.TEXT_TITLE);
     y += hud.lineH(hud.BODY) + 6;
-    const perk = v.tree.bonus();
     hud.text(fmt("{d:.0} focus a cast", .{perk.castFp(row.spell)}), tx, y, hud.SMALL, uiart.GILT);
     y += hud.lineH(hud.SMALL) + 2;
     hud.text(fmt("{d:.0} damage", .{perk.spellDamage(row.spell, v.sheet.*)}), tx, y, hud.SMALL, uiart.TEXT_VALUE);
     y += hud.lineH(hud.SMALL) + 2;
-    hud.text(fmt("{d} casts off a full pool", .{castsLeft(heromod.fpMaxOf(v.sheet.*, v.worn, perk), row.spell, v)}), tx, y, hud.SMALL, uiart.TEXT_DIM);
+    hud.text(fmt("{d} casts off a full pool", .{castsLeft(heromod.fpMaxOf(v.sheet.*, v.worn, perk), row.spell, perk)}), tx, y, hud.SMALL, uiart.TEXT_DIM);
 
     y = hud.prose(row.says, inner.x, inner.y + plate + 14, inner.w, hud.SMALL, uiart.TEXT_VALUE) + 10;
     uiart.divider(inner.x + @divTrunc(inner.w, 2), y, @divTrunc(inner.w, 2) - 10, 120);
@@ -2361,10 +2328,11 @@ fn drawTree(self: *const Book, body: Box, v: View) void {
 }
 
 fn drawStats(self: *const Book, body: Box, v: View, portrait: ?Portrait) void {
+    const perk = v.tree.bonus();
     const cols = statsCols(body);
     drawAttributes(self, cols[0], v);
-    drawBody(cols[1], v);
-    drawWards(cols[2], v);
+    drawBody(cols[1], v, perk);
+    drawWards(cols[2], v, perk);
     drawPortrait(self, cols[3], portrait, fmt("Level {d}    {d} souls    {d} gold", .{ v.tree.level(), v.souls, v.gold }));
 }
 
@@ -2470,10 +2438,9 @@ fn goodIf(up: bool) rl.Color {
 }
 
 /// THE BODY, ER's Base Power and Attack Power: the pools, what the hands in force actually deal, and what stands between him and a blow.
-fn drawBody(col: Box, v: View) void {
+fn drawBody(col: Box, v: View, perk: ptree.Bonus) void {
     const inner = panel(col, "BODY");
-    const perk = v.tree.bonus();
-    const d = derive(inForce(v), v);
+    const d = deriveWith(inForce(v), v, perk);
     var L = StatList{};
     L.section("VITALS");
     L.put("HP", "{d:.0}", .{worth(d, .hp)}, uiart.TEXT_VALUE);
@@ -2517,9 +2484,8 @@ fn drawBody(col: Box, v: View) void {
 }
 
 /// THE WARDS: what he shrugs off, what fills slower on him, and everything the tree has made of him in words — the passives, one line per `ptree.Bonus` field; `BONUS_SHOWN` refuses to compile a field no panel says.
-fn drawWards(col: Box, v: View) void {
+fn drawWards(col: Box, v: View, perk: ptree.Bonus) void {
     const inner = panel(col, "WARDS");
-    const perk = v.tree.bonus();
     var L = StatList{};
     L.section("RESISTANCE");
     for (0..combat.NELEM) |i| {
@@ -2727,6 +2693,10 @@ fn drawPortrait(self: *const Book, col: Box, portrait: ?Portrait, caption: [:0]c
 const TEST_QUICK = combat.Quick{};
 const TEST_TREE = ptree.Tree{};
 
+fn derive(l: Loadout, v: View) [ND]f32 {
+    return deriveWith(l, v, v.tree.bonus());
+}
+
 fn testView(bag: *const item.Bag, sheet: *const stats.Sheet, res: *const combat.Resists, flasks: *const combat.Flasks, quiver: *const combat.Quiver, arm: heromod.Armament) View {
     return testViewOff(bag, sheet, res, flasks, quiver, arm, .shield);
 }
@@ -2767,7 +2737,7 @@ test "EVERY WORN SOCKET ON THE DOLL OPENS ONCE HE IS CARRYING SOMETHING FOR IT" 
             try std.testing.expect(slotHas(s, v));
             try std.testing.expectEqualStrings(item.displayName(k), slotFilled(s, v));
             try std.testing.expectEqual(@as(usize, 1), pickIndexOf(s, v));
-            try std.testing.expect(slotTally(s, v) == null);
+            try std.testing.expect(slotTally(s, v, v.tree.bonus()) == null);
 
             v.worn.put(w, null);
             _ = bag.take(k, 1);
@@ -3005,9 +2975,9 @@ test "THE WAND IS PRICED HONESTLY TOO: it buys a bolt and it costs him the guard
     for ([_]Der{ .light, .heavy, .poise, .stance, .swing }) |k| {
         try std.testing.expectEqual(worth(board, k), worth(rod, k));
     }
-    try std.testing.expectEqual(@as(u8, 0), castsLeft(combat.BOLT_FP - 0.01, .bolt, v));
-    try std.testing.expectEqual(@as(u8, 1), castsLeft(combat.BOLT_FP, .bolt, v));
-    try std.testing.expect(castsLeft(combat.FP_MAX, .bolt, v) >= 4);
+    try std.testing.expectEqual(@as(u8, 0), castsLeft(combat.BOLT_FP - 0.01, .bolt, v.tree.bonus()));
+    try std.testing.expectEqual(@as(u8, 1), castsLeft(combat.BOLT_FP, .bolt, v.tree.bonus()));
+    try std.testing.expect(castsLeft(combat.FP_MAX, .bolt, v.tree.bonus()) >= 4);
 }
 
 test "THE PAGE PRICES THE SORCERY THAT IS LOADED, not the first one ever written" {
@@ -3029,7 +2999,7 @@ test "THE PAGE PRICES THE SORCERY THAT IS LOADED, not the first one ever written
     v.mem.put(1, .roots);
     try std.testing.expectEqualStrings(combat.spellName(.roots), slotFilled(.sorcery, v));
     try std.testing.expect(slotHas(.sorcery, v));
-    try std.testing.expect(castsLeft(combat.FP_MAX, .roots, v) < castsLeft(combat.FP_MAX, .bolt, v));
+    try std.testing.expect(castsLeft(combat.FP_MAX, .roots, v.tree.bonus()) < castsLeft(combat.FP_MAX, .bolt, v.tree.bonus()));
 }
 
 test "THE DERIVED COLUMN PRICES THE TREE'S OWN MULTIPLES, not only its attribute points" {
@@ -3066,7 +3036,7 @@ test "THE DERIVED COLUMN PRICES THE TREE'S OWN MULTIPLES, not only its attribute
         worth(bolt, .spell),
         1e-3,
     );
-    try std.testing.expect(castsLeft(combat.FP_MAX, .bolt, v) > castsLeft(combat.FP_MAX, .bolt, testView(&bag, &sheet, &res, &flasks, &quiver, .sword)));
+    try std.testing.expect(castsLeft(combat.FP_MAX, .bolt, perk) > castsLeft(combat.FP_MAX, .bolt, TEST_TREE.bonus()));
 
     for ([_]combat.Spell{ .roots, .rime }) |s| {
         var flat = rod;
@@ -3271,7 +3241,7 @@ test "BOTH PAGES SPEAK IN NUMBERS, and the three classes are told apart by them"
     var clubT: f32 = 0;
     std.debug.print("\n", .{});
     for (rows) |r| {
-        const d = dialsOf(r.kind, r.socket, v);
+        const d = dialsOf(r.kind, r.socket, v, v.tree.bonus());
         const hi = d.v[@intFromEnum(GDial.dmg_heavy)].?;
         const secs = d.v[@intFromEnum(GDial.swing)].?;
         std.debug.print("  {s: <8} light {d:.0}  heavy {d:.0}  poise {d:.0}  in {d:.2}s\n", .{
@@ -3293,7 +3263,7 @@ test "BOTH PAGES SPEAK IN NUMBERS, and the three classes are told apart by them"
     }
     try std.testing.expect(club > dirk and clubT > dirkT);
 
-    const board = dialsOf(item.Kind.tower_shield, .hand_shield, v);
+    const board = dialsOf(item.Kind.tower_shield, .hand_shield, v, v.tree.bonus());
     try std.testing.expect(board.v[@intFromEnum(GDial.dmg_heavy)] == null);
     try std.testing.expect(board.v[@intFromEnum(GDial.swing)] == null);
     const neg = board.v[@intFromEnum(GDial.negate)].?;
@@ -3312,7 +3282,7 @@ test "BOTH PAGES SPEAK IN NUMBERS, and the three classes are told apart by them"
         try std.testing.expect(f.nowSocket != null);
         if (f.nowSocket.?.held()) {
             held += 1;
-            try std.testing.expect(cardShape(v, f).rows > 0);
+            try std.testing.expect(cardShape(dialsOf(f.now, f.nowSocket, v, v.tree.bonus())).rows > 0);
         }
     }
     try std.testing.expect(held >= 2);
@@ -3320,7 +3290,7 @@ test "BOTH PAGES SPEAK IN NUMBERS, and the three classes are told apart by them"
     v.worn.put(.chest, .rimeward_mantle);
     const coat = browsing(.chest, v).?;
     try std.testing.expectEqual(item.Kind.rimeward_mantle, coat.now.?);
-    const cd = dialsOf(coat.now, coat.nowSocket, v);
+    const cd = dialsOf(coat.now, coat.nowSocket, v, v.tree.bonus());
     try std.testing.expectApproxEqAbs(item.equip(.rimeward_mantle).plate.a, cd.v[@intFromEnum(GDial.armour)].?, 1e-4);
     try std.testing.expectApproxEqAbs(item.equip(.rimeward_mantle).plate.res.cold, cd.v[@intFromEnum(GDial.res_cold)].?, 1e-4);
     try std.testing.expect(cd.v[@intFromEnum(GDial.walk)] == null);
@@ -3336,13 +3306,13 @@ test "EACH SIDE OF THE COMPARE IS PRICED IN ITS OWN SOCKET" {
     const heavy = @intFromEnum(GDial.dmg_heavy);
 
     const dirk = facing(v, .{ .name = "dirk", .act = .{ .arm = .{ .a = .dagger, .kind = .fang_dirk } } }).?;
-    const now = dialsOf(dirk.now, dirk.nowSocket, v).v[heavy].?;
-    try std.testing.expectApproxEqAbs(dialsOf(null, .hand_sword, v).v[heavy].?, now, 1e-4);
-    try std.testing.expect(@abs(dialsOf(null, .hand_dagger, v).v[heavy].? - now) > 0.5);
+    const now = dialsOf(dirk.now, dirk.nowSocket, v, v.tree.bonus()).v[heavy].?;
+    try std.testing.expectApproxEqAbs(dialsOf(null, .hand_sword, v, v.tree.bonus()).v[heavy].?, now, 1e-4);
+    try std.testing.expect(@abs(dialsOf(null, .hand_dagger, v, v.tree.bonus()).v[heavy].? - now) > 0.5);
 
     const rod = facing(v, .{ .name = "rod", .act = .{ .arm = .{ .a = .wand } } }).?;
     try std.testing.expect(rod.thenSocket == null);
-    try std.testing.expect(dialsOf(rod.then, rod.thenSocket, v).v[heavy] == null);
+    try std.testing.expect(dialsOf(rod.then, rod.thenSocket, v, v.tree.bonus()).v[heavy] == null);
 }
 
 test "THE SHEET CARRIES THE FOUR COLUMNS AND THE POOLS, and a swap moves them" {
@@ -3378,6 +3348,16 @@ test "THE SHEET CARRIES THE FOUR COLUMNS AND THE POOLS, and a swap moves them" {
 
     try std.testing.expect(DER_SPLIT > 0 and DER_SPLIT < ND);
     for (DER) |row| try std.testing.expect(row.name.len > 0);
+}
+
+test "armour negates zero when the bench takes all physical damage off the heavy blow" {
+    const before = heromod.ATK_HEAVY_HIT.dmg;
+    defer heromod.ATK_HEAVY_HIT.dmg = before;
+    heromod.ATK_HEAVY_HIT.dmg = 0;
+    const v = testView(&.{}, &.{}, &.{}, &.{}, &.{}, .sword);
+    var l = inForce(v);
+    l.worn.put(.chest, .rimeward_mantle);
+    try std.testing.expectEqual(@as(f32, 0), worth(derive(l, v), .negate));
 }
 
 test "A DIFFERENCE IS SAID WITH ITS SIGN, and a hair of drift is not a difference" {
@@ -3416,9 +3396,9 @@ test "A CANDIDATE LEADS WITH THE NUMBER IT MOVES MOST — the club its damage, t
     const now = derive(base, v);
 
     const club = Cand{ .name = "club", .act = .{ .arm = .{ .a = .club, .kind = .greatclub } } };
-    const h = headline(club, v, base, now).?;
+    const h = headline(now, derive(withCand(base, club, v), v)).?;
     const mantle = Cand{ .name = "mantle", .act = .{ .wear = .{ .slot = .chest, .kind = .rimeward_mantle } } };
-    const m = headline(mantle, v, base, now).?;
+    const m = headline(now, derive(withCand(base, mantle, v), v)).?;
     std.debug.print("\n  headlines: club '{s}', mantle '{s}'\n", .{ h.text, m.text });
     try std.testing.expect(std.mem.indexOf(u8, h.text, "heavy") != null or std.mem.indexOf(u8, h.text, "light") != null);
     try std.testing.expect(h.good);
@@ -3426,7 +3406,7 @@ test "A CANDIDATE LEADS WITH THE NUMBER IT MOVES MOST — the club its damage, t
     try std.testing.expect(m.good);
 
     const same = Cand{ .name = "sword", .act = .{ .arm = .{ .a = .sword } } };
-    try std.testing.expect(headline(same, v, base, now) == null);
+    try std.testing.expect(headline(now, derive(withCand(base, same, v), v)) == null);
 }
 
 test "the stats page is FOUR panels that tile the body, the attributes the widest of the three sheets" {

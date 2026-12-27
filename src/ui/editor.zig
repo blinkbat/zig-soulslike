@@ -121,8 +121,7 @@ var clipFoes: [MAX_MARKED]wf.Foe = undefined;
 var nClipFoes: usize = 0;
 /// A folk carries two `Span`s into its OWN map's text arena, so the clipboard holds the resolved name and `paste` interns it again.
 var clipNpcs: [wf.MAX_NPCS]wf.Npc = undefined;
-var clipCalls: [wf.MAX_NPCS][wf.NAME_CAP]u8 = undefined;
-var clipCallLen: [wf.MAX_NPCS]usize = undefined;
+var clipCalls: [wf.DTEXT_CAP]u8 = undefined;
 /// By name: `removeDialog` renumbers the table.
 var clipTalk: [wf.MAX_NPCS]wf.Id = undefined;
 var nClipNpcs: usize = 0;
@@ -244,7 +243,7 @@ const UnitTab = enum {
 
 const unitTabTips = [UnitTab.N][:0]const u8{
     "Creatures, filed by the kingdom they read as standing in",
-    "Bodies that talk - give one a `dlg=` in the file and it says something",
+    "Folk get a default conversation on load. Use talk... to edit it",
 };
 
 const foeBiomes = blk: {
@@ -430,7 +429,7 @@ const foeTips = blk: {
     break :blk out;
 };
 const npcTips = [NNPC_KIND][:0]const u8{
-    "Talks. Roams its own leash, carries a staff. Give it a `dlg=` in the file to say anything",
+    "Roams its own leash and carries a staff. Use talk... to write a greeting",
     "Talks. Camel-humanoid trader; the caravan props are its own family",
     "Talks. A tree, and a smith: hulking, bowed, hammering. Stand him at an Anvil and the forge props are his",
 };
@@ -971,12 +970,16 @@ fn nameField(ed: *Editor, ctx: *ui.Ctx, x: i32, y: i32, w: i32, buf: []u8, len: 
     return typed;
 }
 
-/// Every table `slotRow`/`npcRow`/`dialogRow` lists through `slotLabels`, so it is the LARGEST of them. Held at 32
+/// The script and schedule pickers share `slotLabels`, so size it for the largest table. Held at 32
 /// it hid 16 of the 48 flags and 16 of the 48 counters a map may declare, and a trigger already on flag 40 read as
 /// "new flag..." — picking anything then coined a fresh one over its slot.
 const MAX_SLOT_ROWS: usize = @max(
-    @max(wf.MAX_FLAGS, wf.MAX_COUNTERS),
-    @max(wf.MAX_TIMERS, @max(wf.MAX_NPCS, wf.MAX_DIALOGS)),
+    wf.MAX_FLAGS,
+    wf.MAX_COUNTERS,
+    wf.MAX_TIMERS,
+    wf.MAX_NPCS,
+    wf.MAX_DIALOGS,
+    wf.MAX_SCHEDULES,
 );
 comptime {
     std.debug.assert(MAX_SLOT_ROWS + 1 <= ui.DD_ROWS_CAP);
@@ -1542,7 +1545,7 @@ pub const Editor = struct {
         }
         self.caveReach = caves.reachOut(env.caveFields(), env, &reachMark, &reachQueue);
         var n: usize = 0;
-        const f = caves.fieldsOf(m);
+        const f = caves.pointFields(m);
         if (m.start.under and !caves.sampleAt(f, m.start.x, m.start.z).hollow()) n += 1;
         for (m.foes[0..m.nfoes]) |x| {
             if (x.under and !caves.sampleAt(f, x.x, x.z).hollow()) n += 1;
@@ -1567,7 +1570,7 @@ pub const Editor = struct {
     fn flipLevel(self: *Editor, m: *wf.Map, env: *envmod.Env) void {
         const was = levelOf(self, m) orelse return;
         const at = self.selAnchor(m) orelse return;
-        if (!was and !caves.sampleAt(caves.fieldsOf(m), at.x, at.z).hollow()) {
+        if (!was and !caves.sampleAt(caves.pointFields(m), at.x, at.z).hollow()) {
             self.say("nothing hollow there - carve a chamber under it first");
             return;
         }
@@ -1598,11 +1601,11 @@ pub const Editor = struct {
 
     /// Whether a placement marked `under` has lost the chamber it named — `caves.homeY` quietly stands it on the land instead.
     fn orphaned(self: *const Editor, m: *const wf.Map, under: bool, x: f32, z: f32) bool {
-        return under and self.hasCave and !caves.sampleAt(caves.fieldsOf(m), x, z).hollow();
+        return under and self.hasCave and !caves.sampleAt(caves.pointFields(m), x, z).hollow();
     }
 
     fn underAt(self: *const Editor, m: *const wf.Map, x: f32, z: f32) bool {
-        return self.under and caves.sampleAt(caves.fieldsOf(m), x, z).hollow();
+        return self.under and caves.sampleAt(caves.pointFields(m), x, z).hollow();
     }
 
     fn onLevel(self: *const Editor, env: *const envmod.Env, under: bool, x: f32, z: f32) bool {
@@ -1791,25 +1794,24 @@ pub const Editor = struct {
             undoAt = 1;
         }
         undoAt += 1;
-        m.* = undoSlot(undoN - undoAt).*;
-        self.dirty = true;
-        self.dropSelection();
-        self.reloadNames(m);
-        self.dropPendingRoom();
-        self.touchFolk();
+        self.restoreSnapshot(m);
         return true;
     }
 
     fn redo(self: *Editor, m: *wf.Map) bool {
         if (undoAt <= 1) return false;
         undoAt -= 1;
+        self.restoreSnapshot(m);
+        return true;
+    }
+
+    fn restoreSnapshot(self: *Editor, m: *wf.Map) void {
         m.* = undoSlot(undoN - undoAt).*;
         self.dirty = true;
         self.dropSelection();
         self.reloadNames(m);
         self.dropPendingRoom();
         self.touchFolk();
-        return true;
     }
 
     /// THE MODALS' SELECTIONS OUTLIVE `dropSelection`, and their name field is the first one drawn, so it takes the keyboard unclicked and
@@ -2460,7 +2462,7 @@ pub const Editor = struct {
                         },
                         .fill => caves.fill(caves.gridsOf(m), .{ .px = g.x, .pz = g.z, .r = self.radius, .floor = 0, .roof = 0, .from = if (self.strokeLast) |p| .{ p.x, p.z } else null }, &span),
                         .sample => blk: {
-                            const s = caves.sampleAt(caves.fieldsOf(m), g.x, g.z);
+                            const s = caves.sampleAt(caves.pointFields(m), g.x, g.z);
                             if (s.hollow()) {
                                 self.caveFloorY = s.floor;
                                 self.caveHead = mathx.maxF(s.headroom(), HEAD_MIN);
@@ -2671,7 +2673,8 @@ pub const Editor = struct {
     fn cliffUnder(env: *const envmod.Env, g: rl.Vector3) ?*const envmod.Prop {
         var best: ?*const envmod.Prop = null;
         var bestD: f32 = 1e9;
-        for (env.placed()) |*pr| {
+        for (env.faceSkip[0..env.nfaceSkip]) |i| {
+            const pr = &env.props[i];
             if (props.cliffRow(pr.kind) == null) continue;
             const reach = props.info(pr.kind).bound * pr.scale;
             const d = mathx.dist2XZ(pr.pos, g);
@@ -2708,7 +2711,7 @@ pub const Editor = struct {
             return;
         }
         const start = m.heightAt(from.x, from.z) - ENTRANCE_SINK;
-        const room = caves.sampleAt(caves.fieldsOf(m), to.x, to.z);
+        const room = caves.sampleAt(caves.pointFields(m), to.x, to.z);
         const end = if (room.hollow()) room.floor else @max(start - ENTRANCE_GRADE * run, self.caveFloorY);
         const grade = (end - start) / run;
         if (@abs(grade) > ENTRANCE_GRADE) {
@@ -3298,7 +3301,15 @@ pub const Editor = struct {
         _ = self;
         var s: u64 = 1000;
         for (m.slice()) |*o| s = @max(s, o.seed);
-        return s + 1;
+        if (s < std.math.maxInt(u64) - MAX_MARKED) return s + 1;
+
+        var free = std.StaticBitSet(wf.MAX_OPS + 2).initFull();
+        free.unset(0);
+        for (m.slice()) |*o| {
+            const block = o.seed / MAX_MARKED;
+            if (block <= wf.MAX_OPS + 1) free.unset(@intCast(block));
+        }
+        return free.findFirstSet().? * MAX_MARKED;
     }
 
     fn nearestCorner(a: *const wf.Arena, at: rl.Vector3) ?u8 {
@@ -4008,9 +4019,7 @@ pub const Editor = struct {
                     var np = m.npcs[k];
                     np.x -= c.x;
                     np.z -= c.z;
-                    const call = m.spanText(np.call);
-                    clipCallLen[nClipNpcs] = @min(call.len, wf.NAME_CAP);
-                    @memcpy(clipCalls[nClipNpcs][0..clipCallLen[nClipNpcs]], call[0..clipCallLen[nClipNpcs]]);
+                    if (nClipNpcs == 0) @memcpy(clipCalls[0..m.ndtext], m.dtext[0..m.ndtext]);
                     clipTalk[nClipNpcs] = if (np.dlg != wf.NO_DIALOG and np.dlg < m.ndialogs) m.dialogs[np.dlg].id else [_]u8{0} ** wf.ID_CAP;
                     clipNpcs[nClipNpcs] = np;
                     nClipNpcs += 1;
@@ -4061,6 +4070,7 @@ pub const Editor = struct {
         var seed = self.freshSeed(m);
         var landed: usize = 0;
         var detached: usize = 0;
+        var textFull = false;
         for (clipOps[0..nOps], clipScats[0..nOps]) |src, srcScat| {
             var o = src;
             var sc = srcScat;
@@ -4089,9 +4099,11 @@ pub const Editor = struct {
             np.under = self.underAt(m, np.x, np.z);
             // BOTH SPANS ARE OFFSETS INTO THE MAP THEY CAME FROM: the conversation and the call are named again by the text the clipboard carried, or a pasted body reads another map's bytes.
             const talk = wf.idText(&clipTalk[ci]);
-            np.dlg = if (talk.len == 0) wf.NO_DIALOG else m.findDialog(talk) orelse wf.NO_DIALOG;
-            np.dlgRef = if (np.dlg == wf.NO_DIALOG) wf.Span{} else (m.addText(m.dialogs[np.dlg].label()) catch wf.Span{});
-            np.call = if (clipCallLen[ci] == 0) wf.Span{} else (m.addText(clipCalls[ci][0..clipCallLen[ci]]) catch wf.Span{});
+            const dlg = if (talk.len == 0) wf.NO_DIALOG else m.findDialog(talk) orelse wf.NO_DIALOG;
+            assignNpcText(m, &np, dlg, clipCalls[np.call.at..][0..np.call.len]) catch {
+                textFull = true;
+                continue;
+            };
             m.npcs[m.nnpcs] = np;
             self.mark(NPC_MARK + m.nnpcs);
             m.nnpcs += 1;
@@ -4122,7 +4134,9 @@ pub const Editor = struct {
         }
         self.rebuild(m, env);
         const want = nOps + nFoes + nNpcs;
-        if (detached > 0) {
+        if (textFull) {
+            self.sayFmt("pasted {d} of {d} - the map's text arena is full", .{ landed, want });
+        } else if (detached > 0) {
             self.sayFmt("pasted {d} of {d}; {d} missing schedules detached", .{ landed, want, detached });
         } else if (landed == want) {
             self.sayFmt("pasted {d}", .{landed});
@@ -4139,15 +4153,13 @@ pub const Editor = struct {
     fn deleteMarked(self: *Editor, m: *wf.Map, env: *envmod.Env, talk: Talk) void {
         if (self.nMarked == 0) return;
         self.bank(m);
-        var idx: [MAX_MARKED]usize = undefined;
-        @memcpy(idx[0..self.nMarked], self.marked[0..self.nMarked]);
-        std.mem.sort(usize, idx[0..self.nMarked], {}, std.sort.desc(usize));
         var removed: usize = 0;
         var broke: usize = 0;
         var folk = false;
-        // Descending, so a folk mark (past `wf.MAX_FOES`) is taken before every creature and each removal shifts only records already passed.
-        for (idx[0..self.nMarked]) |i| {
-            if (self.layer == .units) {
+        const marks = self.marked[0..self.nMarked];
+        if (self.layer == .units) {
+            std.mem.sort(usize, marks, {}, std.sort.desc(usize));
+            for (marks) |i| {
                 if (markedNpc(i)) |k| {
                     if (k >= m.nnpcs) continue;
                     const doomed = m.npcs[k].dlg;
@@ -4158,11 +4170,10 @@ pub const Editor = struct {
                     if (i >= m.nfoes) continue;
                     wf.removeFoe(m, i);
                 }
-            } else {
-                if (i >= m.nops) continue;
-                m.remove(i);
+                removed += 1;
             }
-            removed += 1;
+        } else {
+            removed = m.removeMarked(marks);
         }
         if (folk) self.touchFolk();
         self.dropSelection();
@@ -4734,7 +4745,7 @@ pub const Editor = struct {
 
     fn drawFillLoss(self: *const Editor, m: *const wf.Map, at: rl.Vector3) void {
         const r2 = self.radius * self.radius;
-        const f = caves.fieldsOf(m);
+        const f = caves.pointFields(m);
         const inDisc = struct {
             fn holds(cx: f32, cz: f32, x: f32, z: f32, lim: f32) bool {
                 const dx = x - cx;
@@ -5934,7 +5945,12 @@ fn drawProperties(ed: *Editor, m: *wf.Map, env: *envmod.Env, ctx: *ui.Ctx, sw: i
                     changed = drawSchedulePick(ed, ctx, m, &fo.schedule, x, y, w, f) or changed;
                     y += ROW_H + 6;
                 }
-                const windows = [_][:0]const u8{ "presence: kind default", "presence: all hours", "presence: day only", "presence: night only" };
+                const windows = comptime std.enums.directEnumArray(wf.FoeWhen, [:0]const u8, 0, .{
+                    .derived = "presence: kind default",
+                    .any = "presence: all hours",
+                    .day = "presence: day only",
+                    .night = "presence: night only",
+                });
                 if (ui.dropdown(ctx, ui.rect(x, y, w, 22), ui.ddId(25, f, 0), &windows, @intFromEnum(fo.when), "When this body exists, independently of its movement schedule")) |pick| {
                     fo.when = @enumFromInt(pick);
                     changed = true;
@@ -5990,11 +6006,10 @@ fn drawProperties(ed: *Editor, m: *wf.Map, env: *envmod.Env, ctx: *ui.Ctx, sw: i
                     if (ui.dropdown(ctx, ui.rect(x + 44, y, w - 44 - 60, 20), ui.ddId(15, i, 0), labels[0 .. shown + 1], sel, "Which conversation this body opens when he is spoken to")) |pick| {
                         ed.bank(m);
                         ed.editing = true;
-                        np.dlg = if (pick == 0) wf.NO_DIALOG else @intCast(pick - 1);
-                        np.dlgRef = if (pick == 0) wf.Span{} else (m.addText(m.dialogs[pick - 1].label()) catch blk: {
+                        assignNpcText(m, np, if (pick == 0) wf.NO_DIALOG else @intCast(pick - 1), null) catch {
                             ed.say("the map's text arena is full");
-                            break :blk wf.Span{};
-                        });
+                            return;
+                        };
                         changed = true;
                         ed.requestFolk();
                     }
@@ -7407,6 +7422,15 @@ comptime {
     if (E.talkRow[0].len <= wf.TALK_LABEL_CAP) @compileError("editor: talkRow must be wider than wf.TALK_LABEL_CAP");
 }
 
+fn assignNpcText(m: *wf.Map, np: *wf.Npc, dlg: u16, call: ?[]const u8) !void {
+    const before = m.ndtext;
+    errdefer m.ndtext = before;
+    const ref = if (dlg == wf.NO_DIALOG) wf.Span{} else try m.addText(m.dialogs[dlg].label());
+    if (call) |line| np.call = try m.addText(line);
+    np.dlgRef = ref;
+    np.dlg = dlg;
+}
+
 fn openTalk(ed: *Editor, m: *wf.Map, rec: usize) void {
     if (rec >= m.nnpcs) return;
     const np = &m.npcs[rec];
@@ -7465,12 +7489,11 @@ fn commitTalk(ed: *Editor, m: *wf.Map) void {
             ed.sayFmt("this map already holds {d} conversations", .{wf.MAX_DIALOGS});
             return;
         };
-        np.dlgRef = m.addText(name) catch {
+        assignNpcText(m, np, di, null) catch {
             _ = wf.removeDialog(m, di);
             ed.say("the map's text arena is full");
             return;
         };
-        np.dlg = di;
         ed.talkDlg = di;
     } else {
         wf.writeTalk(m, ed.talkDlg, &t) catch {
@@ -7802,7 +7825,13 @@ fn drawScheduleDetail(ed: *Editor, ctx: *ui.Ctx, m: *wf.Map, day: *daynight.Cloc
         y += ROW_H;
         changed = ui.stepperF(ctx, x, y, w, "end hour", &slot.end, 0.25, 0, 23.75, "Earlier than start crosses midnight. Equal to start lasts all day") or changed;
         y += ROW_H + 4;
-        const labels = [_][:0]const u8{ "hold", "travel once", "patrol", "roam near post", "roam freely" };
+        const labels = comptime std.enums.directEnumArray(wf.ScheduleOrder, [:0]const u8, 0, .{
+            .hold = "hold",
+            .travel = "travel once",
+            .patrol = "patrol",
+            .roam = "roam near post",
+            .roam_free = "roam freely",
+        });
         if (ui.dropdown(ctx, ui.rect(x, y, 190, 24), ui.ddId(24, si, ed.scheduleSlot), &labels, @intFromEnum(slot.order), "Hold at the first point; travel follows every point and stops; patrol walks back and forth; roam uses the first point as its post")) |pick| {
             slot.order = @enumFromInt(pick);
             changed = true;
@@ -7986,7 +8015,7 @@ fn drawScriptModal(ed: *Editor, ctx: *ui.Ctx, m: *wf.Map, confirm: bool) void {
         const c = &t.conds[ci];
         if (ui.dropdown(ctx, ui.rect(rx, ry, 148, 20), ui.ddId(1, ed.trigSel orelse 0, ci), &COND_NAMES, @intFromEnum(c.kind), condTip(c.kind))) |pick| {
             ed.bank(m);
-            c.kind = @enumFromInt(pick);
+            if (pick != @intFromEnum(c.kind)) c.* = .{ .kind = @enumFromInt(pick) };
             ed.dirty = true;
         }
         if (condFields(ed, ctx, m, c, rx + 154, ry, rw - 154 - 26)) ed.dirty = true;
@@ -8018,7 +8047,7 @@ fn drawScriptModal(ed: *Editor, ctx: *ui.Ctx, m: *wf.Map, confirm: bool) void {
         const a = &t.acts[an];
         if (ui.dropdown(ctx, ui.rect(rx, ry, 148, 20), ui.ddId(2, ed.trigSel orelse 0, an), &ACT_NAMES, @intFromEnum(a.kind), actTip(a.kind))) |pick| {
             ed.bank(m);
-            a.kind = @enumFromInt(pick);
+            if (pick != @intFromEnum(a.kind)) a.* = .{ .kind = @enumFromInt(pick) };
             ed.dirty = true;
         }
         if (actFields(ed, ctx, m, a, rx + 154, ry, rw - 154 - 26)) ed.dirty = true;
@@ -8521,26 +8550,21 @@ fn drawContextMenu(ed: *Editor, m: *wf.Map, env: *envmod.Env, ctx: *ui.Ctx) void
     const spawnRow = spawnsLabel(ed, m, &sbuf);
     const levelRow: [:0]const u8 = if (levelOf(ed, m) orelse false) "Move to surface" else "Move underground";
     var menuW: i32 = MENU_W;
-    for (menuRows) |row| {
-        const label = switch (row.act) {
+    var labels: [menuRows.len][:0]const u8 = undefined;
+    for (menuRows, &labels) |row, *label| {
+        label.* = switch (row.act) {
             .view => viewRow,
             .spawns => spawnRow,
             .level => levelRow,
             else => row.label,
         };
-        menuW = @max(menuW, hud.monoW(label, hud.MONO) + 26);
+        menuW = @max(menuW, hud.monoW(label.*, hud.MONO) + 26);
     }
     const x: i32 = @intFromFloat(@min(ed.menuAt.x, @as(f32, @floatFromInt(rl.getScreenWidth() - menuW - MENU_EDGE))));
     const y: i32 = @intFromFloat(@min(ed.menuAt.y, @as(f32, @floatFromInt(rl.getScreenHeight() - menuH - MENU_EDGE))));
     const box = ui.rect(x, y, menuW, menuH);
     ui.panel(ctx, box, null);
-    for (menuRows, 0..) |row, i| {
-        const label = switch (row.act) {
-            .view => viewRow,
-            .spawns => spawnRow,
-            .level => levelRow,
-            else => row.label,
-        };
+    for (menuRows, labels, 0..) |row, label, i| {
         const r = ui.rect(x + 3, y + 3 + @as(i32, @intCast(i)) * ROW_H, menuW - 6, ROW_H - 2);
         if (!menuEnabled(ed, m, row.act)) {
             ui.disabled(ctx, r, label, hud.MONO, menuWhy(row.act));
@@ -8732,6 +8756,39 @@ test "THE UNITS MARQUEE TAKES BOTH KINDS — a body that talks was marked by not
     try std.testing.expectEqual(@as(usize, 0), m.nfoes);
 }
 
+test "a maximum authored seed leaves a fresh run for a full clipboard" {
+    const m = try wf.testMap(std.testing.allocator, wf.TEST_HEAD ++
+        \\at: pillar 0 0 0 1 seed=18446744073709551615
+        \\at: pillar 0 0 0 1 seed=1024
+    );
+    defer std.testing.allocator.destroy(m);
+    var ed = Editor{};
+    const first = ed.freshSeed(m);
+    try std.testing.expect(first > 0);
+    for (m.slice()) |o| try std.testing.expect(o.seed < first or o.seed >= first + MAX_MARKED);
+}
+
+test "a full text arena leaves both the NPC's dialog and its saved reference untouched" {
+    const m = try wf.testMap(std.testing.allocator, wf.TEST_HEAD ++
+        \\dlg: first
+        \\  node: root
+        \\dlg: next
+        \\  node: root
+        \\npc: wanderer 0 0 0 1 0 dlg=first
+    );
+    defer std.testing.allocator.destroy(m);
+    const np = &m.npcs[0];
+    m.ndtext = wf.DTEXT_CAP - 4;
+    try std.testing.expectError(wf.ParseError.TextFull, assignNpcText(m, np, 1, "name"));
+    try std.testing.expectEqual(wf.DTEXT_CAP - 4, m.ndtext);
+    try std.testing.expectEqual(@as(u16, 0), np.dlg);
+    try std.testing.expectEqualStrings("first", m.spanText(np.dlgRef));
+    try assignNpcText(m, np, 1, null);
+    try std.testing.expectError(wf.ParseError.TextFull, assignNpcText(m, np, 0, null));
+    try std.testing.expectEqual(@as(u16, 1), np.dlg);
+    try std.testing.expectEqualStrings("next", m.spanText(np.dlgRef));
+}
+
 test "A CUT BODY KEEPS ITS OWN CONVERSATION — the table renumbers under the clipboard" {
     undoReset();
     const alloc = std.testing.allocator;
@@ -8745,6 +8802,7 @@ test "A CUT BODY KEEPS ITS OWN CONVERSATION — the table renumbers under the cl
         \\  say: Two.
         \\  then: end
         \\npc: wanderer 0.00 0.00 0.0 1.00 0.00 dlg=first
+        \\  call: A wanderer who has a name longer than the ordinary map name
         \\npc: merchant 40.00 0.00 0.0 1.00 0.00 dlg=second
     );
     defer alloc.destroy(m);
@@ -8761,6 +8819,7 @@ test "A CUT BODY KEEPS ITS OWN CONVERSATION — the table renumbers under the cl
     const pasted = m.npcs[m.nnpcs - 1];
     try std.testing.expectEqual(wf.NpcKind.wanderer, pasted.kind);
     try std.testing.expectEqualStrings("first", m.dialogs[pasted.dlg].label());
+    try std.testing.expectEqualStrings("A wanderer who has a name longer than the ordinary map name", m.spanText(pasted.call));
     try std.testing.expectEqualStrings("second", m.dialogs[m.npcs[0].dlg].label());
 }
 

@@ -1539,7 +1539,7 @@ pub fn wand(cx: f32, cy: f32, px: f32) void {
     rl.drawCircleV(v2(head.x - 1.9 * k, head.y - 2.1 * k), sr * 0.15, uiart.CATCH);
 }
 
-pub const Arm = enum { sword, dagger, club, bow, bell, shield, wand, torch };
+pub const Arm = item.Armament;
 
 pub fn heldArt(a: Arm, gear: ?item.Kind, cx: f32, cy: f32, px: f32) void {
     if (gear) |k| return drawHeld(k, cx, cy, px, true);

@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -294,10 +295,8 @@ pub const Husk = struct {
         self.deflect.tick(dt);
         self.burstAt = null;
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterBurst);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterBurst();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -512,7 +511,7 @@ pub const Husk = struct {
             heromod.rootAt(self.pos),
         ));
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
             heromod.deadLegs(&wx, self.rest, dk);
         }
@@ -534,7 +533,7 @@ pub const Husk = struct {
         setLocal(wx, SPINE, rest, mul3(rx(waist * 0.44), ry(-0.3 * prot + 5.0 * self.motion.body), rz(wonk * 0.5 + 1.7 * settle)));
         setLocal(wx, CHEST, rest, mul3(rx(waist * 0.56 + 0.6 * settleLag), ry(-0.45 * prot + 7.0 * self.motion.body), rz(-wonk * 0.3 - 1.2 * settleLag)));
         setLocal(wx, NECK, rest, rx(-8.0 * clout + 6.0 * dk - 4.0 * stun - 18.0 * fuse));
-        setLocal(wx, SKULL, rest, mul3(rx(-14.0 * clout + 12.0 * dk - 20.0 * stun - 26.0 * fuse + 0.9 * settle), ry(-0.4 * prot), rz(wonk + 1.5 * settleLag)));
+        setLocal(wx, SKULL, rest, mul3(rx(-14.0 * clout + 12.0 * dk - 20.0 * stun - 26.0 * fuse + 0.9 * settle), ry(-0.4 * prot), rz(wonk + 1.5 * settleLag + 6 * art.glance(self.elapsed * 0.57, self.seed) * (1 - dk))));
 
         const armStun = -40.0 * stun;
         const swing = -10.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -596,7 +595,7 @@ pub const Pan = struct {
             if (h.burstAt) |at| {
                 self.burstsThisFrame += 1;
                 const r = foe.hurtReach(SHATTER_R, h.scale);
-                if (mathx.distXZ(at, hero) <= r) foe.worseBlow(&worst, SHATTER_HIT, at, &h.threat);
+                if (mathx.distXZ(at, h.threat.aim(hero)) <= r) foe.worseBlow(&worst, SHATTER_HIT, at, &h.threat);
                 self.splash(i, at, r, &shattered);
             }
         }
@@ -612,7 +611,7 @@ pub const Pan = struct {
         while (j < self.n) : (j += 1) {
             if (j == from) continue;
             const o = &self.husks[j];
-            if (!o.alive() or o.dying()) continue;
+            if (!foe.present(o)) continue;
             if (mathx.distXZ(at, o.centerWorld()) > r + o.hurtRadius()) continue;
             // `Vitals` latches the stun on a flinch, so the husk staggers on it too.
             switch (o.vit.hit(SHATTER_HIT)) {
@@ -693,7 +692,7 @@ fn crustOn(b: *Builder, rng: *mathx.Rng, c: rl.Vector3, r: rl.Vector3, n: u32) v
 }
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x5A00);
     b.setMat(.skin);
     b.addBlob(v3(0, 0, 0), v3(0.082 * H, 0.066 * H, 0.072 * H), 9, 6, FLESH);
@@ -702,7 +701,7 @@ fn pelvisMesh() rl.Mesh {
 }
 
 fn lumbarMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x5A01);
     b.setMat(.skin);
     b.addCapsule(v3(0, -0.035 * H, 0), v3(0, 0.074 * H, 0), 0.058 * H, 0.070 * H, 9, FLESH_DK);
@@ -711,13 +710,21 @@ fn lumbarMesh() rl.Mesh {
 }
 
 fn chestMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x5A02);
     b.setMat(.skin);
     inline for (.{ -1.0, 1.0 }) |side| {
         b.addCapsule(v3(side * 0.042 * H, 0.058 * H, 0), v3(side * SHOULDER_HALF * H, 0.058 * H, 0), 0.042 * H, 0.034 * H, 12, FLESH);
     }
-    b.addBlob(v3(0, 0.038 * H, 0), v3(0.098 * H, 0.080 * H, 0.080 * H), 10, 7, FLESH);
+    art.mottled(&b, v3(0, 0.038 * H, 0), v3(0.098 * H, 0.080 * H, 0.080 * H), 12, 17, FLESH_DK, FLESH, 6);
+    var salt = mathx.Rng.init(0x5A12);
+    for (0..18) |_| {
+        const x = salt.range(0.020, 0.14);
+        const h = salt.range(0.018, 0.058) * H;
+        const w = salt.range(0.009, 0.023) * H;
+        const c = v3(x * H, (0.085 - x * 0.19) * H + h * 0.45, salt.signed() * 0.038 * H);
+        b.addBox(c, v3(w, -w * 0.41, 0), v3(h * 0.41, h, h * 0.12), v3(0, 0, w), if (salt.float() > 0.4) CRUST else rgba(96, 122, 120, 255));
+    }
     b.addBlob(v3(0, -0.004 * H, 0.008 * H), v3(0.086 * H, 0.050 * H, 0.072 * H), 9, 6, FLESH_DK);
     var i: u32 = 0;
     while (i < 4) : (i += 1) {
@@ -729,14 +736,14 @@ fn chestMesh() rl.Mesh {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(0, 0.044 * H, -0.004 * H), 0.022 * H, 0.024 * H, 7, FLESH_DK);
     return b.toMesh();
 }
 
 fn skullMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x5A03);
     b.setMat(.skin);
     b.addBlob(v3(0, 0.018 * H, 0.002 * H), v3(0.044 * H, 0.050 * H, 0.050 * H), 9, 7, FLESH);
@@ -750,10 +757,11 @@ fn skullMesh() rl.Mesh {
 }
 
 fn thighMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0x5A04 else 0x5A05);
     b.setMat(.skin);
     const len = heromod.SEG_THIGH * H;
+    b.addBlob(v3(side * 0.008 * H, -len * 0.42, 0.006 * H), v3(0.039 * H, 0.11 * H, 0.045 * H), 10, 11, FLESH_DK);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.008 * H, -len, 0), 0.038 * H, 0.028 * H, 8, FLESH);
     b.addBlob(v3(0, 0.004 * H, 0), v3(0.042 * H, 0.040 * H, 0.042 * H), 7, 5, FLESH);
     crustOn(&b, &rng, v3(0, -len * 0.5, 0), v3(0.038 * H, 0.104 * H, 0.034 * H), 4);
@@ -761,10 +769,11 @@ fn thighMesh(side: f32) rl.Mesh {
 }
 
 fn shinMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0x5A06 else 0x5A07);
     b.setMat(.skin);
     const len = heromod.SEG_SHANK * H;
+    art.mottled(&b, v3(0, -len * 0.38, -0.012 * H), v3(0.030 * H, len * 0.39, 0.032 * H), 7, 11, FLESH_DK, FLESH, 5);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.004 * H, -len, 0.004 * H), 0.028 * H, 0.018 * H, 8, FLESH_DK);
     b.addBlob(v3(0, 0.002 * H, 0), v3(0.032 * H, 0.030 * H, 0.032 * H), 6, 5, FLESH);
     crustOn(&b, &rng, v3(0, -len * 0.45, 0), v3(0.028 * H, 0.100 * H, 0.026 * H), 3);
@@ -772,17 +781,22 @@ fn shinMesh(side: f32) rl.Mesh {
 }
 
 fn footMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
-    b.addCapsule(v3(0, 0.004 * H, -0.026 * H), v3(side * 0.006 * H, -0.004 * H, 0.084 * H), 0.026 * H, 0.019 * H, 7, CRUST);
+    b.addBlob(v3(0, 0, 0.042 * H), v3(0.034 * H, 0.032 * H, 0.082 * H), 7, 12, FLESH);
+    for ([_]f32{ -1, 0, 1 }) |toe| {
+        const x = side * toe * 0.028 * H;
+        b.addCapsule(v3(x * 0.62, -0.010 * H, 0.064 * H), v3(x, -0.019 * H, (0.131 - 0.012 * toe) * H), 0.017 * H, 0.013 * H, 8, CRUST);
+    }
     return b.toMesh();
 }
 
 fn upperArmMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0x5A08 else 0x5A09);
     b.setMat(.skin);
     const len = heromod.SEG_UPARM * H;
+    art.mottled(&b, v3(0, -len * 0.38, 0.007 * H), v3(0.029 * H, len * 0.39, 0.032 * H), 7, 11, FLESH_DK, FLESH, 5);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.010 * H, -len, 0), 0.028 * H, 0.020 * H, 7, FLESH);
     b.addBlob(v3(0, 0.004 * H, 0), v3(0.032 * H, 0.030 * H, 0.032 * H), 6, 5, FLESH);
     crustOn(&b, &rng, v3(0, -len * 0.5, 0), v3(0.028 * H, 0.082 * H, 0.026 * H), 3);
@@ -790,16 +804,17 @@ fn upperArmMesh(side: f32) rl.Mesh {
 }
 
 fn forearmMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     const len = heromod.SEG_FOREARM * H;
+    art.mottled(&b, v3(0, -len * 0.38, -0.005 * H), v3(0.024 * H, len * 0.39, 0.026 * H), 7, 11, FLESH_DK, FLESH, 5);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.008 * H, -len, 0), 0.021 * H, 0.014 * H, 7, FLESH_DK);
     b.addBlob(v3(0, 0.002 * H, 0), v3(0.024 * H, 0.023 * H, 0.024 * H), 6, 5, FLESH);
     return b.toMesh();
 }
 
 fn handMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, -0.014 * H, 0.004 * H), v3(0.018 * H, 0.020 * H, 0.016 * H), 6, 5, CRUST);
     var i: i32 = 0;
@@ -817,6 +832,27 @@ fn handMesh(side: f32) rl.Mesh {
     return b.toMesh();
 }
 
+
+test "shatter checks the range of the selected victim" {
+    const near = v3(0, 0, 1);
+    const far = v3(0, 0, SHATTER_R * 2);
+    for ([_]bool{ false, true }) |inside| {
+        var p = Pan{ .model = undefined, .n = 1 };
+        const h = &p.husks[0];
+        h.* = Husk.spawn(mathx.zero3, 0, 1, 0.3);
+        h.debugBurst();
+        h.threat = .{ .on = .spirit, .hasSpirit = true, .at = if (inside) near else far };
+        var t: f32 = 0;
+        var hit = false;
+        while (t < BURST_FUSE * FUSE_HI + 0.2) : (t += 0.01) {
+            if (p.update(0.01, if (inside) far else near, 400, .{})) |b| {
+                try std.testing.expectEqual(foe.Victim.spirit, b.on);
+                hit = true;
+            }
+        }
+        try std.testing.expectEqual(inside, hit);
+    }
+}
 
 test "THE DEATH IS THE ATTACK — and it is a FUSE, so it can be walked out of" {
     var p = Pan{ .model = undefined };
@@ -903,13 +939,16 @@ test "A BURST DOES NOT HARVEST THE CLUSTER — a whole neighbour survives it, an
     var p = Pan{ .model = undefined };
     p.husks[0] = Husk.spawn(mathx.zero3, 0, 1.0, 0.3);
     p.husks[1] = Husk.spawn(v3(0, 0, SHATTER_R * 0.6), 0, 1.0, 0.5);
-    p.n = 2;
+    p.husks[2] = Husk.spawn(v3(0, 0, -SHATTER_R * 0.6), 0, 1.0, 0.7);
+    p.husks[2].leash.win.in = 0;
+    p.n = 3;
     p.husks[0].debugBurst();
     const away = v3(400, 0, 400);
     var t: f32 = 0;
     while (t < BURST_FUSE * FUSE_HI * 2.0) : (t += 1.0 / 60.0) _ = p.update(1.0 / 60.0, away, 400, .{});
     try std.testing.expect(!p.husks[1].dying());
     try std.testing.expect(p.husks[1].vit.hp < HP_MAX);
+    try std.testing.expectEqual(HP_MAX, p.husks[2].vit.hp);
     std.debug.print("  a burst leaves a whole neighbour on {d:.0}/{d:.0} hp — hurt, not harvested\n", .{ p.husks[1].vit.hp, HP_MAX });
     try std.testing.expect(SHATTER_HIT.dmg < HP_MAX);
 }

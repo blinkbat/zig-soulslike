@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -33,7 +34,6 @@ const LEG = rgba(16, 15, 20, 255);
 /// THE WING. Nearly black and NORMALLY LIT (alpha 255): the emissive channel runs the other way — a low alpha is SELF-lit, and at 74 the membrane ignored the sun and came back a pale feather.
 const WING = rgba(27, 29, 39, 255);
 const WING_RIB = rgba(72, 74, 92, 255);
-const EYE = rgba(38, 9, 10, 255);
 const EYE_LIT = rgba(255, 52, 40, 255);
 const BLOOD = rgba(126, 20, 18, 235);
 const BLOOD_DRY = rgba(56, 9, 8, 225);
@@ -279,6 +279,7 @@ pub const Leechfly = struct {
     shove: rl.Vector3 = mathx.zero3,
     justDied: bool = false,
     threat: foe.Threat = .{},
+    feedTarget: ?*combat.Vitals = null,
     fade: f32 = 0,
     gone: bool = false,
 
@@ -348,10 +349,8 @@ pub const Leechfly = struct {
         }
         self.justDied = false;
         self.parried = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.elapsed += dt;
         self.t += dt;
         self.vit.tick(dt);
@@ -538,7 +537,9 @@ pub const Leechfly = struct {
     }
     fn beakTouches(self: *const Leechfly, was: [2]rl.Vector3, hero: rl.Vector3) bool {
         return foe.sweptWeaponReaches(was, self.beakSeg(), hero, foe.HERO_R + 0.0125 * H * self.scale);
-    }    pub fn holds(self: *const Leechfly, hero: rl.Vector3) bool {
+    }
+
+    pub fn holds(self: *const Leechfly, hero: rl.Vector3) bool {
         return self.inFeedArc(hero) and self.beakTouches(self.beakSeg(), hero);
     }
 
@@ -798,7 +799,7 @@ pub const Leechfly = struct {
         const power = @min(mathx.clampF(self.wing, 0.1, 1.15), 0.28 + 0.87 * clearance);
         const amp = WING_SWEEP * power;
         for ([_]usize{ WINGL, WINGR }, [_]f32{ 1, -1 }) |b, side| {
-            const flap = beat * amp * side;
+            const flap = beat * amp * side * (0.97 + side * 0.03 * mathx.sinf(self.elapsed * 5.3));
             const twist = (feather * 34.0 * power + 75 * @max(self.recoil, 1 - clearance)) * side;
             self.xf[b] = mul(mul3(ry(twist), rz(flap), place(REST[b])), self.xf[ROOT]);
         }
@@ -839,7 +840,7 @@ fn buildMeshes() [N]rl.Mesh {
 }
 
 fn thoraxMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x1EEC4);
     b.addBlob(v3(0, 0, 0), v3(0.088 * H, 0.098 * H, 0.132 * H), 9, 14, CHITIN);
     b.addBlob(v3(0, 0.058 * H, -0.010 * H), v3(0.066 * H, 0.052 * H, 0.086 * H), 7, 12, CHITIN_LT);
@@ -856,7 +857,7 @@ fn thoraxMesh() rl.Mesh {
 }
 
 fn abdomenMesh(seg: usize) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x5AC0 + @as(u64, seg));
     const fat: f32 = if (seg == 0) 1.0 else 0.72;
     const len: f32 = if (seg == 0) 0.175 else 0.165;
@@ -886,7 +887,7 @@ fn abdomenMesh(seg: usize) rl.Mesh {
 }
 
 fn headMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.addBlob(v3(0, 0, 0), v3(0.062 * H, 0.058 * H, 0.058 * H), 7, 12, CHITIN);
     b.addBlob(v3(0, 0.026 * H, -0.010 * H), v3(0.044 * H, 0.032 * H, 0.040 * H), 5, 10, CHITIN_LT);
     for ([_]f32{ 1, -1 }) |s| {
@@ -901,7 +902,7 @@ fn headMesh() rl.Mesh {
 }
 
 fn probMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     const tip = v3(0, 0, PROB_LEN * H);
     b.addCapsule(v3(0, 0, 0), tip, 0.0125 * H, 0.0032 * H, 8, BEAK);
     for ([_]f32{ 1, -1 }) |s| {
@@ -919,8 +920,8 @@ fn probMesh() rl.Mesh {
 }
 
 fn eyeMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
-    b.addBlob(v3(0, 0, 0), v3(EYE_R * H, EYE_R * H * 1.18, EYE_R * H * 1.06), 6, 10, EYE);
+    var b = Builder.figure();
+    art.mottled(&b, v3(0, 0, 0), v3(EYE_R * H, EYE_R * H * 1.18, EYE_R * H * 1.06), 10, 16, rgba(14, 3, 8, 255), rgba(92, 15, 10, 255), 13);
     b.addBlob(v3(side * 0.016 * H, 0.020 * H, 0.028 * H), v3(0.008 * H, 0.008 * H, 0.007 * H), 4, 8, rgba(104, 30, 26, 210));
     return b.toMesh();
 }
@@ -935,7 +936,7 @@ fn wingPoint(side: f32, t: f32, chord: f32) rl.Vector3 {
 }
 
 fn wingMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     const segs = 20;
     for (0..segs) |i| {
         const t0 = @as(f32, @floatFromInt(i)) / segs;
@@ -945,8 +946,11 @@ fn wingMesh(side: f32) rl.Mesh {
             const c1 = @as(f32, @floatFromInt(j + 1)) / 3;
             const p = [4]rl.Vector3{ wingPoint(side, t0, c0), wingPoint(side, t1, c0), wingPoint(side, t1, c1), wingPoint(side, t0, c1) };
             const n = mathx.normV(mathx.crossV(mathx.subV(p[1], p[0]), mathx.subV(p[2], p[0])));
-            b.quad(p[0], p[1], p[2], p[3], n, WING);
-            b.quad(p[3], p[2], p[1], p[0], mathx.scaleV(n, -1), WING);
+            const pearl = rgba(53, 99, 96, 250);
+            const near = mathx.lerpColor(WING, pearl, c0 * (1 - t0));
+            const far = mathx.lerpColor(WING, pearl, c1 * (1 - t0));
+            b.quadFade(p[0], p[1], p[2], p[3], n, near, far);
+            b.quadFade(p[3], p[2], p[1], p[0], mathx.scaleV(n, -1), far, near);
         }
         b.addCapsule(wingPoint(side, t0, 0), wingPoint(side, t1, 0), lerpF(0.0060, 0.0020, t0) * H, lerpF(0.0060, 0.0020, t1) * H, 6, WING_RIB);
     }
@@ -963,7 +967,7 @@ fn wingMesh(side: f32) rl.Mesh {
     return b.toMesh();
 }
 fn legMesh(i: usize) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x1E60 + @as(u64, i));
     const side = legSide(i);
     const pair = legPair(i);
@@ -1020,7 +1024,13 @@ pub const Swarm = struct {
             switch (f.update(dt, f.threat.aim(hero), bounds, blade)) {
                 .none => {},
                 .stab => |h| foe.worseBlow(&blow, h, f.pos, &f.threat),
-                .drink => |h| sip(ctx, h),
+                .drink => |h| {
+                    if (f.threat.on == .hero) {
+                        sip(ctx, h);
+                    } else if (f.feedTarget) |target| {
+                        target.pendingDrain += h.dmg;
+                    }
+                },
             }
         }
         return blow;
@@ -1195,6 +1205,39 @@ test "leechfly stab reaches its physical band at different sizes and frame rates
         }
     }
     try std.testing.expectEqual(@as(usize, 0), misses);
+}
+
+test "a turned leechfly drinks from the body it stabbed" {
+    const Drain = struct {
+        fn sip(sum: *f32, hit: combat.Hit) void {
+            sum.* += hit.dmg;
+        }
+    };
+    const swarm = try std.testing.allocator.create(Swarm);
+    defer std.testing.allocator.destroy(swarm);
+    swarm.* = .{ .model = undefined, .n = 1 };
+    const f = &swarm.flies[0];
+    f.* = Leechfly.spawn(mathx.zero3, 0, 1, 0.3);
+    f.debugFeedFrom(0);
+    f.threat = .{ .on = .foe, .hasFoe = true, .atFoe = v3(0, 0, 0.70) };
+    var victim = combat.Vitals.initFoe(100, 100, 100);
+    f.feedTarget = &victim;
+    var heroDrain: f32 = 0;
+    foe.clearTurned();
+    defer foe.clearTurned();
+    for (0..60) |_| {
+        _ = swarm.update(1.0 / 60.0, mathx.ground(0, 20), 400, .{}, &heroDrain, Drain.sip);
+        if (victim.pendingDrain > 0) break;
+    }
+    try std.testing.expectEqual(@as(f32, 0), heroDrain);
+    try std.testing.expectEqual(@as(usize, 1), foe.takeTurned().len);
+    try std.testing.expectApproxEqAbs(DRINK_DPS / 60, victim.pendingDrain, 1e-5);
+    const since = victim.sinceHit;
+    try std.testing.expect(!victim.tickAils(1.0 / 60.0));
+    try std.testing.expectApproxEqAbs(100 - DRINK_DPS / 60, victim.hp, 1e-5);
+    try std.testing.expectEqual(since, victim.sinceHit);
+    try std.testing.expectEqual(victim.poiseMax, victim.poise);
+    try std.testing.expectEqual(@as(f32, 0), victim.pendingDrain);
 }
 
 test "leechfly drink stops healing as soon as the beak loses contact" {

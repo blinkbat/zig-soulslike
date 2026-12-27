@@ -40,7 +40,7 @@ distance travelled, not time. Roll, jump, guard, parry, three melee classes (swo
 each), bow, wand, torch. A faint, steady body light reaches 3 m; the carried torch lights 8.
 
 **Combat.** HP + two-tier stagger + poise + stance, stamina with a winded latch, FP, DS1-style directional block,
-L2 parry with a 0.16 s window, four PoE2 resistances plus an armour curve, and ten status meters all built the way
+shield parry with a 0.16 s window, four PoE2 resistances plus an armour curve, and ten status meters all built the way
 poison is — poison, burning, chill, stun, bleed, sleep, confusion, charm, berserk, stupefy.
 
 **Foes.** 43 kinds in 35 groups, filed by the ground they belong to, plus the spirit wolf that fights on your
@@ -140,17 +140,16 @@ Keyboard + mouse **or** a gamepad (Elden Ring default layout).
 | Sprint | Hold Shift | Hold Circle / B |
 | Dodge roll | Space | Tap Circle / B |
 | Jump | V | Cross / A |
-| Light attack | LMB | R1 / RB |
-| Heavy attack | Shift + LMB | R2 / RT |
-| Guard (shield) / cast (wand) | Hold RMB | Hold L1 / LB |
-| Parry (shield) | C | L2 / LT |
-| Aim the bow | Hold RMB | Hold L2 / LT |
+| Right hand primary | LMB | R1 / RB |
+| Right hand secondary | Shift + LMB | R2 / RT |
+| Left hand primary | RMB | L1 / LB |
+| Left hand secondary | C | L2 / LT |
 | Lock on / cycle target | Middle mouse / flick | R3 / flick |
-| Sword ↔ bow | Q | D-pad right |
-| Shield ↔ wand | F | D-pad left |
+| Cycle right hand | Q | D-pad right |
+| Cycle left hand | F | D-pad left |
 | Cycle memorized sorcery | G | D-pad up |
 | Plain ↔ fire arrow | U | character book's ammo slot |
-| Drink / cycle flask | R / T | Square / X / D-pad down |
+| Use / cycle quick item | R / T | Square or X / D-pad down |
 | Rest / speak / open / mount a ladder | Y | Triangle / Y |
 | Answer in a conversation | Up/Down or 1-9, Enter or Y | D-pad up/down, Cross / A |
 | Zoom | Scroll wheel | — |
@@ -158,6 +157,10 @@ Keyboard + mouse **or** a gamepad (Elden Ring default layout).
 | Character book | Tab | Start |
 | Scrub the world clock | Menu > Debug > Hour | same, on the d-pad |
 | Borderless fullscreen | Alt + Enter | — |
+
+Primary makes a light attack, casts a spell, rings the bell or guards while held, depending on the item in that
+hand. Secondary makes a heavy attack or parries with a shield. A bow takes both hands. Hold either left-hand
+button to aim and use the right-hand buttons for quick or aimed shots.
 
 Camera sits over the hero's right shoulder; movement is camera-relative and he turns to face travel. The mouse is
 hidden but **never captured** — push it past the window edge and it returns as a normal cursor. Attacks and the

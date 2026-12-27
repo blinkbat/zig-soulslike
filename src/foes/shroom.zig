@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -275,10 +276,8 @@ pub const Shroom = struct {
         self.heroHit = null;
         self.burstAt = null;
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -649,7 +648,7 @@ pub const Shroom = struct {
             tr(self.pos.x, self.pos.y + self.lift, self.pos.z),
         );
         self.xf[BODY] = root;
-        const capTip = self.capLagX - self.posed[1] * 0.5;
+        const capTip = self.capLagX - self.posed[1] * 0.5 + 2.7 * art.glance(self.elapsed * 0.82, self.seed);
         const wob = 2.4 * mathx.sinf(self.elapsed * (2.1 + 0.5 * self.seed) + self.seed * 12.0);
         self.xf[CAP] = mul(mul3(rz(wob), rx(capTip), tr(REST[CAP].x, REST[CAP].y, REST[CAP].z)), root);
         const free: f32 = if (self.lift > 0.001) 1 else mathx.smoothstep(30, 70, @abs(self.footPitch));
@@ -843,21 +842,25 @@ fn buildMeshes() [N]rl.Mesh {
 }
 
 fn bodyMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
-    b.addBlob(HULLS[0].center, HULLS[0].radii, 12, 20, STALK);
+    art.mottled(&b, HULLS[0].center, HULLS[0].radii, 14, 23, STALK_DK, rgba(107, 86, 54, 255), 7);
     b.addBlob(v3(0, 0.12 * H, 0.04), v3(0.23, 0.12 * H, 0.21), 9, 16, STALK);
     b.addCapsule(v3(0, 0.29 * H, 0), v3(0.01, 0.54 * H, 0), 0.21, 0.16, 14, STALK);
     b.setMat(.plain);
-    b.addBlob(v3(0.01, 0.25 * H, 0.222), v3(0.105, 0.062, 0.032), 6, 11, MOUTH);
+    b.addBlob(v3(0.01, 0.25 * H, 0.231), v3(0.098, 0.060, 0.033), 9, 17, MOUTH);
+    for ([_]f32{ -1, 1 }) |s| {
+        b.addBlob(v3(s * 0.135, 0.29 * H, 0.211), v3(0.026, 0.015, 0.009), 5, 8, STALK_DK);
+        b.addBlob(v3(s * 0.167, 0.255 * H, 0.192), v3(0.012, 0.009, 0.008), 5, 7, STALK_DK);
+    }
     return b.toMesh();
 }
 
 fn capMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x5B0C);
     b.setMat(.skin);
-    b.addBlob(HULLS[1].center, HULLS[1].radii, 14, 26, CAP_COL);
+    art.mottled(&b, HULLS[1].center, HULLS[1].radii, 18, 32, rgba(21, 4, 8, 255), rgba(123, 27, 12, 255), 8);
     b.addBlob(v3(0.02, -0.066, 0), v3(0.405, 0.035, 0.377), 7, 22, STALK_DK);
     for (0..19) |i| {
         const a = std.math.tau * @as(f32, @floatFromInt(i)) / 19 + rng.signed() * 0.07;
@@ -885,14 +888,14 @@ fn capMesh() rl.Mesh {
 }
 
 fn footMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, -0.02), v3(side * 0.02, -0.01, 0.10), 0.05, 0.045, 7, STALK_DK);
     return b.toMesh();
 }
 
 fn armMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.11, -0.05, 0.02), 0.045, 0.038, 7, STALK);
     b.addBlob(v3(side * 0.12, -0.055, 0.02), v3(0.045, 0.04, 0.04), 4, 8, STALK_DK);

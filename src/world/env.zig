@@ -428,7 +428,6 @@ const FIELD_FLOOR: f32 = 0.35;
 
 const SOLID_PROBE_Y: f32 = 0.2;
 const SOLID_PROBE_M: f32 = 0.35;
-const SOLID_PROBE_R: f32 = 1.4;
 
 pub fn groundY() f32 {
     return GROUND_Y;
@@ -523,6 +522,17 @@ pub const View = struct {
 pub const Cull = union(enum) {
     view: View,
     sun: rl.Vector3,
+
+    fn propNear(self: *const Cull, pr: *const Prop, nfo: *const props.Info) ?f32 {
+        const bound = reachOf(pr, nfo);
+        switch (self.*) {
+            .view => |*vw| {
+                if (!vw.visible(pr.pos, bound, nfo.view)) return null;
+                return vw.nearness(pr.pos, bound, nfo.view);
+            },
+            .sun => |focus| return if (castsInto(focus, pr.pos, bound, runOf(pr, nfo))) 1 else null,
+        }
+    }
 };
 
 var envBuilt = false;
@@ -663,6 +673,7 @@ pub const Env = struct {
     caveRoofShade: [wf.CAVE_CELLS]u8 = [_]u8{wf.CAVE_H_ZERO} ** wf.CAVE_CELLS,
     caveHalf: f32 = wf.DEFAULT_HALF,
     caveAny: bool = false,
+    shelterReady: bool = false,
     /// The roof the SHADER reads: the ceiling height where there is one, and 0 where the roof is through the hill. Cut here, because the fragment has no terrain height to test against.
     caveShelterSrc: [wf.CAVE_CELLS]u8 = [_]u8{0} ** wf.CAVE_CELLS,
     shells: [NTILES]rl.Model = undefined,
@@ -742,6 +753,7 @@ pub const Env = struct {
         self.caveShelterSrc = [_]u8{0} ** wf.CAVE_CELLS;
         self.caveHalf = wf.DEFAULT_HALF;
         self.caveAny = false;
+        self.shelterReady = false;
         self.caveRoofShade = [_]u8{wf.CAVE_H_ZERO} ** wf.CAVE_CELLS;
         self.cutawayBuilt = [_]bool{false} ** NTILES;
         self.cutFaceBuilt = [_]bool{false} ** NTILES;
@@ -768,9 +780,7 @@ pub const Env = struct {
         self.mapHalf = m.half;
         self.uploadSoil(m);
         self.uploadWater(m);
-        const fresh = self.heightStale(m) or self.caveStale(m);
-        self.adoptHeight(m);
-        self.adoptCave(m);
+        const fresh = self.refreshFields(m);
         self.materialize(m);
         if (fresh or (self.tilesKept and self.faceSignature() != self.faceSig)) {
             self.rebuildTerrain();
@@ -849,6 +859,7 @@ pub const Env = struct {
 
     /// `groundAt` and `sampleGrad` read the CLIFF map beside the height map — take the four fields as a SET, or a painted face reads as a ramp.
     pub fn adoptHeight(self: *Env, m: *const wf.Map) void {
+        self.shelterReady = false;
         self.heightField = m.height;
         self.cliffField = m.cliff;
         self.heightHalf = m.half;
@@ -873,10 +884,12 @@ pub const Env = struct {
 
     pub fn adoptCave(self: *Env, m: *const wf.Map) void {
         self.adoptCaveSpan(m, .{ 0, 0, caves.N - 1, caves.N - 1 });
+        self.shelterReady = true;
     }
 
     /// `span` is the CAVE-lattice rect whose shelter has to be recut. A stroke dirties a few dozen points, and cutting the whole field for one is 200,000 terrain samples a frame.
     pub fn adoptCaveSpan(self: *Env, m: *const wf.Map, span: [4]usize) void {
+        self.shelterReady = false;
         self.caveCovSrc = m.caveCov;
         self.caveFloorSrc = m.caveFloor;
         self.caveRoofSrc = m.caveRoof;
@@ -956,10 +969,15 @@ pub const Env = struct {
     /// `rebuildTerrain` remakes all `NTILES` tiles — 729 of them since the world grew, and the lattice under them
     /// is 3.2x what the 12.5 MB / 1350 GL objects / 27.6 ms was measured against at `HEIGHT_N` 224.
     pub fn uploadHeight(self: *Env, m: *const wf.Map) void {
-        if (!self.heightStale(m) and !self.caveStale(m)) return;
-        self.adoptHeight(m);
-        self.adoptCave(m);
-        self.rebuildTerrain();
+        if (self.refreshFields(m)) self.rebuildTerrain();
+    }
+
+    fn refreshFields(self: *Env, m: *const wf.Map) bool {
+        const heightChanged = self.heightStale(m);
+        const changed = heightChanged or self.caveStale(m);
+        if (heightChanged) self.adoptHeight(m);
+        if (changed or !self.shelterReady) self.adoptCave(m);
+        return changed;
     }
 
     fn heightStale(self: *const Env, m: *const wf.Map) bool {
@@ -989,6 +1007,7 @@ pub const Env = struct {
     fn rebuildTerrain(self: *Env) void {
         terrainBuilds += 1;
         faceTally = .{};
+        self.ncliffSolids = 0;
         if (self.tiled()) {
             self.buildTileRect(0, 0, TILES - 1, TILES - 1);
         } else for (0..NTILES) |i| self.dropTile(i);
@@ -1002,15 +1021,23 @@ pub const Env = struct {
         self.keepTileInputs();
     }
 
-    fn dropTile(self: *Env, i: usize) void {
+    fn dropTileStamps(self: *Env, list: []const u16) void {
+        if (self.ncliffSolids == 0) return;
+        var dropped = [_]bool{false} ** NTILES;
+        for (list) |i| dropped[i] = true;
         var k: usize = 0;
         for (0..self.ncliffSolids) |j| {
-            if (self.cliffSolidTile[j] == @as(u16, @intCast(i))) continue;
-            self.cliffSolids[k] = self.cliffSolids[j];
-            self.cliffSolidTile[k] = self.cliffSolidTile[j];
+            if (dropped[self.cliffSolidTile[j]]) continue;
+            if (k != j) {
+                self.cliffSolids[k] = self.cliffSolids[j];
+                self.cliffSolidTile[k] = self.cliffSolidTile[j];
+            }
             k += 1;
         }
         self.ncliffSolids = k;
+    }
+
+    fn dropTile(self: *Env, i: usize) void {
         if (self.faceBuilt[i]) {
             unloadTerrain(self.faces[i]);
             self.faceBuilt[i] = false;
@@ -1207,6 +1234,7 @@ pub const Env = struct {
     /// Dropped and committed here, generated on the pool. Stamps are appended in LIST order, so the collider list is the one a serial build lays down.
     fn buildTiles(self: *Env, list: []const u16) void {
         if (list.len == 0) return;
+        self.dropTileStamps(list);
         for (list) |i| self.dropTile(i);
         warmTileCaches();
         const outs = std.heap.page_allocator.alloc(TileOut, list.len) catch @panic("env: tile scratch");
@@ -1703,7 +1731,8 @@ pub const Env = struct {
             p.under = o.under;
             p.expand(o);
         }
-        buildSolids(self);
+        appendPropSolids(self, p.indexed);
+        finishSolids(self);
         indexProps(self);
     }
 
@@ -2269,7 +2298,7 @@ pub const Env = struct {
     }
 
     pub fn underground(self: *const Env, x: f32, z: f32, footY: f32) bool {
-        return self.supportAt(x, z, footY).surface == .cave;
+        return self.ceilingAt(x, z, footY) != null;
     }
 
     /// THE FLOOR A FLYING THING WILL MEET, chosen by where it IS: an arrow loosed in a chamber plants on its floor, not on the hill over its head.
@@ -2347,8 +2376,9 @@ pub const Env = struct {
     }
 
     pub fn ceilingAt(self: *const Env, x: f32, z: f32, footY: f32) ?f32 {
-        if (!self.underground(x, z, footY)) return null;
-        return caves.sampleAt(self.caveFields(), x, z).roof;
+        if (!self.caveAny) return null;
+        const s = caves.chamberAt(self.caveFields(), x, z, footY) orelse return null;
+        return s.roof;
     }
 
     pub fn ladderNear(self: *const Env, p: rl.Vector3, footY: f32, reach: f32) ?Rung {
@@ -2489,6 +2519,7 @@ pub const Env = struct {
         var k: usize = 0;
         while (k <= STEP_TAPS) : (k += 1) {
             const d = if (k == 0) dist else probe * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(STEP_TAPS));
+            if (k != 0 and d == dist) continue;
             const x = from.x + dir.x * d;
             const z = from.z + dir.z * d;
             const rise = self.standAt(x, z, from.y) - h0;
@@ -2706,9 +2737,8 @@ pub const Env = struct {
 
     /// THE AIR IN A CHAMBER IS DRY even where a pool is painted over the hill above it: the sheet is the LAND's, and a body under a roof is not in it. So is a deck stood clear of the sheet.
     pub fn wadeDepthUnder(self: *const Env, x: f32, z: f32, footY: f32) f32 {
-        if (self.caveAny and self.underground(x, z, footY)) return 0;
         const deep = self.wadeDepth(x, z);
-        if (deep <= 0) return 0;
+        if (deep <= 0 or self.underground(x, z, footY)) return 0;
         if (self.deckAt(x, z, footY)) |d| {
             if (d >= self.waterLevelAt(x, z)) return 0;
         }
@@ -2984,15 +3014,7 @@ pub const Env = struct {
             const mdl = self.stows[@intFromEnum(pr.kind)] orelse continue;
             if (self.floats(pr)) continue;
             const nfo = props.info(pr.kind);
-            const bound = reachOf(pr, nfo);
-            var near: f32 = 1;
-            switch (cull) {
-                .view => |*vw| {
-                    if (!vw.visible(pr.pos, bound, nfo.view)) continue;
-                    near = vw.nearness(pr.pos, bound, nfo.view);
-                },
-                .sun => |focus| if (!castsInto(focus, pr.pos, bound, runOf(pr, nfo))) continue,
-            }
+            const near = cull.propNear(pr, nfo) orelse continue;
             const sc = v3(pr.scale, pr.scale, pr.scale);
             const fading = near < 1.0;
             if (fading) {
@@ -3113,17 +3135,7 @@ pub const Env = struct {
                 if (pr.gone or self.floats(pr)) continue;
                 const nfo = props.info(pr.kind);
                 if (casters_only and !nfo.casts) continue;
-                const bound = reachOf(pr, nfo);
-                var near: f32 = 1;
-                switch (cull) {
-                    .view => |*vw| {
-                        if (!vw.visible(pr.pos, bound, nfo.view)) continue;
-                        near = vw.nearness(pr.pos, bound, nfo.view);
-                    },
-                    .sun => |focus| {
-                        if (!castsInto(focus, pr.pos, bound, runOf(pr, nfo))) continue;
-                    },
-                }
+                const near = cull.propNear(pr, nfo) orelse continue;
                 if (!casters_only and pr.fade < FADE_SOLID and !veilThins(nfo)) continue;
                 self.stat_draws += 1;
                 const alpha = pr.shrink * (1.0 - pr.dissolve) * near;
@@ -4149,10 +4161,7 @@ test "THE WATERFALL CAVE: in through the fall, the vines hold him until cut, the
     defer std.testing.allocator.destroy(m);
     m.* = .{};
     const l = caves.wfcave.author(m);
-    std.fs.cwd().access(WFCAVE_BENCH, .{}) catch |err| {
-        if (err != error.FileNotFound) return err;
-        try wf.save(WFCAVE_BENCH, m);
-    };
+    try wf.ensureBench(WFCAVE_BENCH, m);
     const e = try std.testing.allocator.create(Env);
     defer std.testing.allocator.destroy(e);
     blankForTest(e);
@@ -4852,6 +4861,9 @@ const Placer = struct {
     e: *Env,
     m: *const wf.Map,
     flat: bool,
+    indexed: usize = 0,
+    refs: usize = 0,
+    next: [MAX_SOLID_REFS]u32 = undefined,
     cur: u16 = 0,
     under: bool = false,
     left: i32 = 0,
@@ -4921,8 +4933,36 @@ const Placer = struct {
         return false;
     }
 
+    // During replay, sgrid_start holds one-based chain heads until finishSolids packs the final grid.
+    fn indexEarlier(self: *Placer) void {
+        const e = self.e;
+        if (self.indexed == e.nprops) return;
+        const start = e.nsolids;
+        appendPropSolids(e, self.indexed);
+        self.indexed = e.nprops;
+        for (e.solid_buf[start..e.nsolids], start..) |s, i| {
+            var cells = SolidCells.init(s);
+            while (cells.next()) |c| {
+                if (self.refs >= MAX_SOLID_REFS) @panic("env: MAX_SOLID_REFS exceeded — raise the cap");
+                e.sgrid_items[self.refs] = @intCast(i);
+                self.next[self.refs] = e.sgrid_start[c];
+                self.refs += 1;
+                e.sgrid_start[c] = @intCast(self.refs);
+            }
+        }
+    }
+
     fn blockedHere(self: *Placer, x: f32, z: f32) bool {
-        return self.e.blockedNear(v3(x, self.groundY(x, z) + SOLID_PROBE_Y, z), SOLID_PROBE_M, SOLID_PROBE_R);
+        const atPos = v3(x, self.groundY(x, z) + SOLID_PROBE_Y, z);
+        var cells = SolidCells.init(collision.capsule(x, z, x, z, SOLID_PROBE_M));
+        while (cells.next()) |c| {
+            var link = self.e.sgrid_start[c];
+            while (link != 0) : (link = self.next[link - 1]) {
+                const s = self.e.solid_buf[self.e.sgrid_items[link - 1]];
+                if (collision.blocksPoint(atPos, SOLID_PROBE_M, s)) return true;
+            }
+        }
+        return false;
     }
 
     /// MEASURED: one line op at 0.001 m spacing over 400 m burns 21 ms a rebuild and places NOTHING; at the parser's own floor, 227 ms. A rebuild fires 0.28 s after every edit and a map holds `wf.MAX_OPS`.
@@ -4945,6 +4985,7 @@ const Placer = struct {
         self.leanExact = o.op == .at;
         self.rise = o.rise;
         const s = self.m.scatOf(o);
+        if (s.avoid.solid) self.indexEarlier();
         switch (o.op) {
             .at => self.atY(o.kind, o.x, self.groundY(o.x, o.z) + o.r1, o.z, o.yaw, o.scale, &rng),
             .belt => self.belt(o, s, &rng),
@@ -5029,7 +5070,10 @@ const Placer = struct {
             const nfo = props.info(pr.kind);
             const a = rng.angle();
             const d = nfo.bound * pr.scale * rng.range(0.18, 0.42);
-            self.at(o.kind, pr.pos.x + mathx.cosf(a) * d, pr.pos.z + mathx.sinf(a) * d, mathx.degrees(a), rng.range(s.sLo, s.sHi), rng);
+            const x = pr.pos.x + mathx.cosf(a) * d;
+            const z = pr.pos.z + mathx.sinf(a) * d;
+            if (self.rejects(s, x, z)) continue;
+            self.at(o.kind, x, z, mathx.degrees(a), rng.range(s.sLo, s.sHi), rng);
         }
     }
 };
@@ -5079,7 +5123,12 @@ fn buildSolids(e: *Env) void {
     e.nsolids = 0;
     e.nwards = 0;
     e.nbreaches = 0;
-    for (e.props[0..e.nprops], 0..) |*pr, pi| {
+    appendPropSolids(e, 0);
+    finishSolids(e);
+}
+
+fn appendPropSolids(e: *Env, first: usize) void {
+    for (e.props[first..e.nprops], first..) |*pr, pi| {
         const nfo = props.info(pr.kind);
         const parts = props.partsOf(pr.kind);
         const s = pr.scale;
@@ -5136,6 +5185,9 @@ fn buildSolids(e: *Env) void {
         if (ward != 0) e.wardSolidN[ward - 1] = wrote;
         if (breach != 0) e.breachSolidN[breach - 1] = wrote;
     }
+}
+
+fn finishSolids(e: *Env) void {
     for (e.cliffSolids[0..e.ncliffSolids]) |s| {
         if (e.nsolids >= MAX_SOLIDS) @panic("env: MAX_SOLIDS exceeded by the cliff stamps — raise the cap");
         e.solid_buf[e.nsolids] = s;
@@ -5777,6 +5829,23 @@ test "COVERAGE ALONE OPENS THE GATE — the depth ramp scales the answer, it doe
     try std.testing.expectApproxEqAbs(a, t, 1e-4);
 }
 
+test "a partial tile rebuild keeps the other cliff stamps in collision order" {
+    const e = try std.testing.allocator.create(Env);
+    defer std.testing.allocator.destroy(e);
+    blankForTest(e);
+    const tiles = [_]u16{ 8, 3, 3, 7, 6, 2 };
+    e.ncliffSolids = tiles.len;
+    for (tiles, 0..) |tile, i| {
+        e.cliffSolidTile[i] = tile;
+        e.cliffSolids[i] = collision.circle(@floatFromInt(i), 0, 1);
+    }
+    e.dropTileStamps(&.{ 6, 3 });
+    try std.testing.expectEqualSlices(u16, &.{ 8, 7, 2 }, e.cliffSolidTile[0..e.ncliffSolids]);
+    for ([_]f32{ 0, 3, 5 }, 0..) |x, i| try std.testing.expectEqual(x, e.cliffSolids[i].a.x);
+    e.dropTileStamps(&.{ 2, 7, 8 });
+    try std.testing.expectEqual(@as(usize, 0), e.ncliffSolids);
+}
+
 test "a solid's cell iterator covers its whole footprint" {
     var s = collision.capsule(-9, 0, 9, 0, 3);
     s.h = 15;
@@ -6260,6 +6329,11 @@ test "THE AIR IN A CHAMBER IS DRY UNDER A DEEP POOL — it neither walls the flo
     }
     @memset(&e.waterBaseField, wf.heightByte(e.groundAt(0, 0) + WADE_MAX + 1.0));
     try std.testing.expect(e.wadeDepth(-4, 0) == 0 and e.wadeDepth(3, 0) > WADE_MAX);
+    const roof = e.caveRoofAt(3, 0);
+    try std.testing.expectEqual(roof, e.ceilingAt(3, 0, -2).?);
+    try std.testing.expect(!e.underground(3, 0, roof));
+    try std.testing.expectEqual(@as(f32, 0), e.wadeDepthUnder(3, 0, -2));
+    try std.testing.expectEqual(e.wadeDepth(3, 0), e.wadeDepthUnder(3, 0, roof));
     var p = v3(-4, e.standAt(-4, 0, -2), 0);
     for (0..40) |_| {
         p = e.walkStep(p, v3(1, 0, 0), 0.2);
@@ -6549,6 +6623,28 @@ test "every generator op in the shipped map has its own seed" {
             if (prev.op != .at) try std.testing.expect(prev.seed != o.seed);
         }
     }
+}
+
+test "unchanged terrain reuses shelter only after a complete refresh" {
+    const m = try wf.testMap(std.testing.allocator, wf.TEST_HEAD);
+    defer std.testing.allocator.destroy(m);
+    const e = try std.testing.allocator.create(Env);
+    defer std.testing.allocator.destroy(e);
+    blankForTest(e);
+    _ = e.refreshFields(m);
+    try std.testing.expect(e.shelterReady);
+    var span: [4]usize = undefined;
+    _ = caves.carve(caves.gridsOf(m), .{ .px = 0, .pz = 0, .r = 6, .floor = -6, .roof = -3 }, &span);
+    e.adoptCaveSpan(m, .{ 0, 0, 1, 1 });
+    try std.testing.expect(!e.shelterReady);
+    const mid = wf.CAVE_CELLS / 2;
+    try std.testing.expectEqual(@as(u8, 0), e.caveShelterSrc[mid]);
+    try std.testing.expect(!e.refreshFields(m));
+    try std.testing.expect(e.shelterReady and e.caveShelterSrc[mid] > 0);
+    try std.testing.expect(!e.refreshFields(m));
+    m.height[wf.HEIGHT_CELLS / 2] = wf.HEIGHT_ZERO + 1;
+    try std.testing.expect(e.refreshFields(m));
+    try std.testing.expect(e.shelterReady);
 }
 
 test "A PROP PLACED CANNOT MOVE THE GROUND — an unchanged height field is not rebuilt" {
@@ -7041,6 +7137,30 @@ test "WHAT THE CLIMB PROMPT COSTS A FRAME — `ladderNear` on the shipped map, t
     }
 }
 
+test "scatter sees only earlier solids and ivy respects the candidate's clearing" {
+    const m = try wf.testMap(std.testing.allocator, wf.TEST_HEAD ++
+        \\clear: 0 0 5
+        \\disc: grasstall 0 0 0 0 1 1 1 avoid=solid
+        \\at: pillar 0 0 0 1
+        \\disc: grasstall 0 0 0 0 1 1 1 avoid=solid
+        \\at: pillar 4 0 0 1
+        \\disc: grasstall 4 0 0 0 1 1 1 avoid=solid
+        \\disc: grasstall 0 0 0 0 1 1 1 avoid=solid
+        \\ivy: ivy -1 -1 1 1 1 1 chance=1 avoid=clear
+        \\ivy: ivy -1 -1 1 1 1 1 chance=1
+    );
+    defer std.testing.allocator.destroy(m);
+    const e = try std.testing.allocator.create(Env);
+    defer std.testing.allocator.destroy(e);
+    blankForTest(e);
+    for (0..2) |_| {
+        e.materialize(m);
+        try std.testing.expectEqualSlices(u16, &.{ 1, 1, 0, 1, 0, 0, 0, 1 }, e.opOwned[0..m.nops]);
+        try std.testing.expectEqual(@as(usize, 2), e.nsolids);
+        try std.testing.expect(e.blockedNear(v3(0, SOLID_PROBE_Y, 0), SOLID_PROBE_M, 1));
+    }
+}
+
 test "BREAKING A GROUP APART DOES NOT MOVE THE WORLD" {
     const m = try wf.testMap(std.testing.allocator, wf.TEST_HEAD ++
         "belt: pillar -20 -20 20 20 12 0.9 1.1 seed=7001\n" ++
@@ -7334,7 +7454,8 @@ test "A BLOCKED PROBE AND A MOVED PUSH-OUT ARE ONE PREDICATE — what `game.wayC
             const p = v3(-10.0 + @as(f32, @floatFromInt(ix)) * (20.0 / 60.0), 0, -10.0 + @as(f32, @floatFromInt(iz)) * (20.0 / 60.0));
             for ([_]f32{ 0.34, 0.55, 1.10 }) |r| {
                 const moved = mathx.distXZ(e.resolveActor(p, r, p.y), p) > SLACK;
-                const near = e.blockedNear(p, r - SLACK, r + 1.0);
+                const near = e.blockedNear(p, r - SLACK, r);
+                try std.testing.expectEqual(e.blockedNear(p, r - SLACK, r + 1.0), near);
                 if (moved) blocked += 1;
                 if (moved == near) agreed += 1 else std.debug.print(
                     "\nDISAGREE at ({d:.3},{d:.3}) r={d:.2}: pushOut moved={} blockedNear={}\n",

@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -421,10 +422,8 @@ pub const Ancient = struct {
             return null;
         }
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.elapsed += dt;
         self.t += dt;
         self.vit.tick(dt);
@@ -708,7 +707,7 @@ pub const Ancient = struct {
             .lift = sink,
         }, facingDeg, self.pos);
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         }
         self.poseUpper(&wx, dk, stun, dead, pel.prot);
         self.xf = wx;
@@ -730,7 +729,7 @@ pub const Ancient = struct {
         setLocal(wx, SPINE, rest, mul3(rx(lean * 0.45 + nod + 0.7 * swy), ry(-0.35 * prot + p.twist * 0.4), rz(wonk * 0.5 + swy)));
         setLocal(wx, CHEST, rest, mul3(rx(lean * 0.55 + nod * 0.6 + 0.5 * swyLag), ry(-0.5 * prot + p.twist * 0.6), rz(-wonk * 0.3 - 0.7 * swyLag)));
         setLocal(wx, NECK, rest, rx(p.headPitch * 0.55 + 9.0 * dk - 7.0 * stun));
-        setLocal(wx, SKULL, rest, mul3(rx(p.headPitch * 0.45 + 16.0 * dk - 26.0 * stun), ry(p.headYaw - 0.5 * prot), rz(wonk - 1.2 * swyLag)));
+        setLocal(wx, SKULL, rest, mul3(rx(p.headPitch * 0.45 + 16.0 * dk - 26.0 * stun), ry(p.headYaw - 0.5 * prot + 9.0 * art.glance(self.elapsed * 0.50, self.seed) * (1 - dk)), rz(wonk - 1.2 * swyLag)));
 
         if (dead) heromod.deadLegs(wx, rest, dk);
 
@@ -794,7 +793,7 @@ pub const Crypt = struct {
         var worst: ?foe.Blow = null;
         for (self.live()) |*p| {
             if (!foe.corporeal(p)) continue;
-            if (p.breathDose(dt, hero)) |h| foe.worseBlow(&worst, h, p.pos, &p.threat);
+            if (p.breathDose(dt, p.threat.aim(hero))) |h| foe.worseBlow(&worst, h, p.pos, &p.threat);
         }
         return worst;
     }
@@ -838,7 +837,7 @@ fn wrapBand(b: *Builder, rng: *mathx.Rng, a: rl.Vector3, to: rl.Vector3, r: f32,
 }
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xA901);
     b.setMat(.cloth);
     b.addBlob(v3(0, 0.012 * H, 0), v3(0.072 * H, 0.056 * H, 0.052 * H), 6, 9, LINEN);
@@ -848,19 +847,29 @@ fn pelvisMesh() rl.Mesh {
 }
 
 fn abdomenMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xA902);
     b.setMat(.cloth);
-    b.addCapsule(v3(0, -0.010 * H, 0), v3(0, 0.075 * H, 0), 0.050 * H, 0.058 * H, 9, LINEN);
+    b.addCapsule(v3(0, -0.074 * H, 0), v3(0, 0.075 * H, 0), 0.050 * H, 0.058 * H, 9, LINEN);
     b.addBlob(v3(0, 0.030 * H, -0.014 * H), v3(0.044 * H, 0.048 * H, 0.030 * H), 5, 8, LINEN_DK);
     wrapBand(&b, &rng, v3(0, -0.010 * H, 0), v3(0, 0.075 * H, 0), 0.054 * H, 4, LINEN_LT);
     return b.toMesh();
 }
 
 fn chestMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xA903);
     b.setMat(.cloth);
+    for ([_]f32{ -1, 1 }) |side| {
+        b.addCapsule(v3(0, 0.048 * H, 0), v3(side * SHOULDER_HALF * H, 0.058 * H, 0), 0.045 * H, 0.032 * H, 11, LINEN_DK);
+        for (0..6) |i| {
+            const x = (@as(f32, @floatFromInt(i)) + 0.5) / 6.0;
+            const z = (0.076 - 0.042 * x * x) * H;
+            const foot = v3(side * 0.102 * H * x, (-0.022 + 0.058 * x * x) * H, z);
+            b.addBox(foot, v3(0.008 * H, 0.004 * H * side * x, 0), v3(-side * x * 0.011 * H, 0.052 * H, -0.008 * H), v3(0, 0, 0.006 * H), if (i % 3 == 0) GOLD else rgba(8, 36, 45, 255));
+            b.addBlob(mathx.addV(foot, v3(side * x * 0.011 * H, -0.052 * H, 0.008 * H)), v3(0.008 * H, 0.013 * H, 0.006 * H), 5, 8, GOLD_DK);
+        }
+    }
     b.addCapsule(v3(0, -0.006 * H, 0), v3(0, 0.062 * H, 0), 0.062 * H, 0.070 * H, 10, LINEN);
     b.addBlob(v3(0, 0.030 * H, 0.020 * H), v3(0.058 * H, 0.040 * H, 0.034 * H), 5, 8, LINEN_LT);
     var i: u32 = 0;
@@ -886,7 +895,7 @@ fn chestMesh() rl.Mesh {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addCapsule(v3(0, -0.004 * H, 0), v3(0, 0.062 * H, 0.004 * H), 0.026 * H, 0.024 * H, 8, HIDE);
     b.addBlob(v3(0, 0.020 * H, 0), v3(0.030 * H, 0.018 * H, 0.028 * H), 4, 7, LINEN_DK);
@@ -894,7 +903,7 @@ fn neckMesh() rl.Mesh {
 }
 
 fn jackalMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xA905);
     b.setMat(.hide);
     b.addBlob(v3(0, 0.008 * H, -0.004 * H), v3(0.032 * H, 0.034 * H, 0.040 * H), 6, 9, HIDE);
@@ -933,7 +942,7 @@ fn jackalMesh() rl.Mesh {
 }
 
 fn thighMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xA906);
     b.setMat(.cloth);
     const len = heromod.SEG_THIGH * H;
@@ -943,7 +952,7 @@ fn thighMesh() rl.Mesh {
 }
 
 fn shankMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xA907);
     b.setMat(.cloth);
     const len = heromod.SEG_SHANK * H;
@@ -953,7 +962,7 @@ fn shankMesh() rl.Mesh {
 }
 
 fn upperArmMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xA908);
     b.setMat(.cloth);
     const len = heromod.SEG_UPARM * H;
@@ -963,7 +972,7 @@ fn upperArmMesh() rl.Mesh {
 }
 
 fn forearmMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xA909);
     b.setMat(.cloth);
     const len = heromod.SEG_FOREARM * H;
@@ -973,7 +982,7 @@ fn forearmMesh() rl.Mesh {
 }
 
 fn handMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xA90A);
     b.setMat(.hide);
     b.addBlob(v3(0, -0.014 * H, 0.004 * H), v3(0.014 * H, 0.020 * H, 0.012 * H), 4, 7, HIDE);
@@ -989,7 +998,7 @@ fn handMesh() rl.Mesh {
 const STAFF_SEGS = 7;
 
 fn staffMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xA90B);
     b.setMat(.wood);
     const lo = FIST_Y - STAFF_DOWN;
@@ -1109,6 +1118,22 @@ test "THE RAISE COMMITS TO ONE SPOT AND STARES AT IT — 1.55 s of announcement 
     }
     try std.testing.expectEqual(@as(usize, 1), ups);
     try std.testing.expect(p.raiseCd > 0);
+}
+
+test "breath checks the body that receives the dose" {
+    var crypt = Crypt{ .model = undefined, .n = 1 };
+    const p = &crypt.band[0];
+    p.* = Ancient.spawn(mathx.zero3, 0, 1, 0.3);
+    p.debugBreath();
+    p.state = .breath_pour;
+    p.facing = 0;
+    const ahead = mathx.ground(0, 3);
+    const behind = mathx.ground(0, -3);
+    p.threat = .{ .on = .spirit, .hasSpirit = true, .at = behind };
+    try std.testing.expect(crypt.breathDose(0.01, ahead) == null);
+    p.threat.at = ahead;
+    const blow = crypt.breathDose(0.01, behind) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(foe.Victim.spirit, blow.on);
 }
 
 test "THE BREATH IS A CONE HE CAN WALK OUT OF, and it bills as a DRIP" {

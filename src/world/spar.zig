@@ -145,18 +145,11 @@ test "the room round-trips through the writer, so the shot harness can be pointe
     const m = try std.testing.allocator.create(wf.Map);
     defer std.testing.allocator.destroy(m);
     author(m, .bone_knight);
-    try wf.save(PATH, m);
-
-    const text = try std.fs.cwd().readFileAlloc(std.testing.allocator, PATH, 8 << 20);
-    defer std.testing.allocator.free(text);
-    const back = try std.testing.allocator.create(wf.Map);
+    const back = try wf.roundTripBench(PATH, m);
     defer std.testing.allocator.destroy(back);
-    var line: usize = 0;
-    try wf.parse(text, back, &line);
     try std.testing.expectEqual(m.nfoes, back.nfoes);
     try std.testing.expectEqual(m.narenas, back.narenas);
     try std.testing.expect(m.arenas[0].onWall(0, R));
     try std.testing.expectEqual(wf.FoeKind.bone_knight, m.arenas[0].boss[0]);
     try std.testing.expectEqualSlices(wf.Hgt, &m.height, &back.height);
-    std.debug.print("spar file: {d} KB, {d} ops, start ({d:.0}, {d:.0})\n", .{ text.len / 1024, back.nops, back.start.x, back.start.z });
 }

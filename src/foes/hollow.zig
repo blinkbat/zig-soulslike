@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -512,10 +513,8 @@ pub const Hollow = struct {
     }
 
     fn stateStep(self: *Hollow, dt: f32, hero: rl.Vector3, bounds: f32) void {
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
 
         self.t += dt;
         self.elapsed += dt;
@@ -833,7 +832,7 @@ pub const Hollow = struct {
             .lift = sink,
         }, facingDeg, self.pos);
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
             heromod.deadLegs(&wx, self.rest, dk);
         }
@@ -876,7 +875,7 @@ pub const Hollow = struct {
         heromod.setJoint(&g, &G_REST, G_TORSO, G_RUMP, mul(rx(stoop * 0.55), rz(fidget * 0.5)));
         heromod.setJoint(&g, &G_REST, G_HEAD, G_TORSO, mul3(
             rx(stoop * 0.45 - 30.0 * aim + 24.0 * dead_k),
-            ry(fidget * 1.6),
+            ry(fidget * 1.6 + (if (dead or !seated) 0 else 18 * art.glance(self.elapsed * 1.2, self.seed)) * (1 - aim)),
             rz(fidget),
         ));
         inline for (.{ G_ARML, G_ARMR }, .{ 1.0, -1.0 }) |arm, side| {
@@ -1035,7 +1034,7 @@ pub const Belfry = struct {
 
 
 pub fn sparkMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x5AA7);
     b.setMat(.plain);
     b.addBlob(mathx.zero3, v3(0.062, 0.058, 0.088), 6, 9, rgba(140, 164, 230, 96));
@@ -1060,7 +1059,7 @@ pub fn sparkMesh(shader: rl.Shader) rl.Model {
 
 
 fn gRumpMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB401);
     b.setMat(.hide);
     b.addBlob(v3(0, 0.02 * G_H, 0), v3(0.22 * G_H, 0.18 * G_H, 0.21 * G_H), 5, 8, G_HIDE);
@@ -1078,7 +1077,7 @@ fn gRumpMesh() rl.Mesh {
 }
 
 fn gTorsoMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB402);
     b.setMat(.hide);
     b.addCapsule(v3(0, -0.10 * G_H, 0), v3(0, 0.16 * G_H, 0.02 * G_H), 0.17 * G_H, 0.18 * G_H, 9, G_HIDE);
@@ -1100,10 +1099,10 @@ fn gTorsoMesh() rl.Mesh {
 }
 
 fn gHeadMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB403);
     b.setMat(.hide);
-    b.addBlob(v3(0, 0.04 * G_H, 0), v3(0.17 * G_H, 0.15 * G_H, 0.18 * G_H), 6, 9, G_HIDE);
+    art.mottled(&b, v3(0, 0.04 * G_H, 0), v3(0.17 * G_H, 0.15 * G_H, 0.18 * G_H), 9, 14, G_HIDE_DK, G_HIDE_LT, 4);
     b.addBlob(v3(0, -0.02 * G_H, 0.12 * G_H), v3(0.10 * G_H, 0.075 * G_H, 0.08 * G_H), 5, 8, G_HIDE_LT);
     inline for (.{ 1.0, -1.0 }, .{ 1.0, 0.82 }) |side, grade| {
         const tip = v3(side * 0.20 * G_H * grade, (0.24 + 0.06 * grade) * G_H, -0.05 * G_H + 0.02 * G_H * rng.signed());
@@ -1118,7 +1117,7 @@ fn gHeadMesh() rl.Mesh {
 }
 
 fn gArmMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0xB404 else 0xB405);
     b.setMat(.hide);
     const drop = v3(side * G_FIST.x, G_FIST.y, G_FIST.z);
@@ -1133,7 +1132,7 @@ fn gArmMesh(side: f32) rl.Mesh {
 }
 
 fn gLegMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     const knee = v3(side * 0.10 * G_H, 0.04 * G_H, 0.20 * G_H);
     const foot = v3(side * 0.12 * G_H, -0.24 * G_H, 0.14 * G_H);
@@ -1144,7 +1143,7 @@ fn gLegMesh(side: f32) rl.Mesh {
 }
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB301);
     b.setMat(.hide);
     b.addBlob(v3(0, 0.010 * H, 0), v3(0.142 * H, 0.094 * H, 0.114 * H), 6, 10, HIDE);
@@ -1157,7 +1156,7 @@ fn pelvisMesh() rl.Mesh {
 }
 
 fn abdomenMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB302);
     b.setMat(.hide);
     b.addCapsule(v3(0, -0.012 * H, 0), v3(0, 0.070 * H, -0.004 * H), 0.124 * H, 0.132 * H, 11, HIDE);
@@ -1171,7 +1170,7 @@ fn abdomenMesh() rl.Mesh {
 }
 
 fn chestMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB303);
     b.setMat(.hide);
     b.addCapsule(v3(0, -0.006 * H, -0.004 * H), v3(0, 0.058 * H, -0.008 * H), 0.112 * H, 0.120 * H, 12, HIDE);
@@ -1181,20 +1180,26 @@ fn chestMesh() rl.Mesh {
         b.addBlob(v3(side * 0.058 * H, (0.012 + sag) * H, 0.084 * H), v3(0.058 * H, 0.048 * H * rng.range(0.92, 1.1), 0.040 * H), 5, 8, HIDE);
     }
     b.setMat(.leather);
-    inline for (.{ 1.0, -1.0 }) |side| {
-        b.addBox(
-            v3(side * 0.060 * H, 0.040 * H, 0.010 * H),
-            v3(0.020 * H, 0, 0),
-            v3(0, 0.006 * H, 0),
-            v3(0, 0, 0.100 * H),
-            STRAP,
-        );
+    for ([_]f32{ 1, -1 }) |side| {
+        const path = [_][3]f32{
+            .{ 0.045, 0.091, -0.172 }, .{ 0.078, 0.142, -0.078 },
+            .{ 0.104, 0.143, -0.010 }, .{ 0.092, 0.110, 0.060 },
+            .{ 0.082, 0.049, 0.119 }, .{ 0.061, 0.009, 0.134 },
+            .{ 0.027, -0.051, 0.109 }, .{ 0, -0.071, 0.079 },
+        };
+        var p = v3(side * path[0][0] * H, path[0][1] * H, path[0][2] * H);
+        for (path[1..], 1..) |pt, k| {
+            const q = v3(side * pt[0] * H, pt[1] * H, pt[2] * H);
+            b.addCapsule(p, q, 0.018 * H, 0.018 * H, 9, STRAP);
+            if (k == 2 or k == 4 or k == 6) b.addBlob(q, v3(0.023 * H, 0.021 * H, 0.023 * H), 6, 10, BRONZE_LIP);
+            p = q;
+        }
     }
     return b.toMesh();
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     b.addCapsule(v3(0, -0.012 * H, -0.004 * H), v3(0, 0.030 * H, 0.070 * H), 0.062 * H, 0.050 * H, 10, HIDE);
     b.addBlob(v3(0, -0.008 * H, -0.024 * H), v3(0.066 * H, 0.042 * H, 0.040 * H), 5, 8, HIDE_DK);
@@ -1202,7 +1207,7 @@ fn neckMesh() rl.Mesh {
 }
 
 fn skullMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB305);
     b.setMat(.hide);
     b.addBlob(v3(0, 0.006 * H, 0), v3(0.052 * H, 0.050 * H, 0.056 * H), 6, 10, HIDE);
@@ -1225,19 +1230,20 @@ fn skullMesh() rl.Mesh {
 }
 
 fn thighMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     const len = heromod.SEG_THIGH * H;
     b.addCapsule(v3(0, 0, 0), v3(0, -len, 0), 0.076 * H, 0.056 * H, 10, HIDE);
     b.addBlob(v3(0, 0.014 * H, -0.006 * H), v3(0.082 * H, 0.068 * H, 0.078 * H), 5, 8, HIDE);
-    b.addBlob(v3(0, -len * 0.35, -0.010 * H), v3(0.056 * H, 0.062 * H, 0.052 * H), 4, 8, HIDE_DK);
+    b.addBlob(v3(0, -len * 0.41, 0.018 * H), v3(0.072 * H, 0.103 * H, 0.068 * H), 8, 12, HIDE);
     return b.toMesh();
 }
 
 fn shankMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     const len = heromod.SEG_SHANK * H;
+    art.mottled(&b, v3(0, -len * 0.38, -0.023 * H), v3(0.059 * H, len * 0.39, 0.064 * H), 7, 11, HIDE_DK, HIDE_LT, 5);
     b.addCapsule(v3(0, 0, 0), v3(0, -len, 0), 0.058 * H, 0.038 * H, 9, HIDE);
     b.addBlob(v3(0, 0.008 * H, -0.004 * H), v3(0.062 * H, 0.056 * H, 0.058 * H), 5, 8, HIDE);
     b.addBlob(v3(0, -len * 0.25, -0.016 * H), v3(0.048 * H, 0.056 * H, 0.044 * H), 4, 7, HIDE_LT);
@@ -1245,34 +1251,40 @@ fn shankMesh() rl.Mesh {
 }
 
 fn footMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
-    const ay = 0.039 * H;
-    b.addBlob(v3(0, -ay + 0.028 * H, 0.028 * H), v3(0.066 * H, 0.035 * H, 0.096 * H), 5, 9, HIDE);
-    b.addBlob(v3(side * 0.010 * H, -ay + 0.017 * H, 0.100 * H), v3(0.050 * H, 0.020 * H, 0.040 * H), 4, 7, HIDE_DK);
+    const ay = 0.036 * H;
+    b.addBlob(v3(0, -ay + 0.033 * H, 0.051 * H), v3(0.066 * H, 0.033 * H, 0.101 * H), 7, 12, HIDE);
+    b.addBlob(v3(side * 0.005 * H, -ay + 0.021 * H, 0.129 * H), v3(0.067 * H, 0.021 * H, 0.056 * H), 6, 11, HIDE_DK);
+    for ([_]f32{ -1, 0, 1 }) |toe| {
+        const x = side * toe * 0.045 * H;
+        b.addBlob(v3(x, -0.015 * H, (0.173 - 0.018 * toe) * H), v3(0.026 * H, 0.021 * H, 0.047 * H), 6, 9, HIDE);
+    }
     return b.toMesh();
 }
 
 fn upperArmMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     const len = heromod.SEG_UPARM * H;
+    art.mottled(&b, v3(0, -len * 0.38, 0.014 * H), v3(0.058 * H, len * 0.39, 0.062 * H), 7, 11, HIDE_DK, HIDE_LT, 5);
     b.addCapsule(v3(0, 0, 0), v3(0, -len, 0), 0.048 * H, 0.038 * H, 9, HIDE);
     b.addBlob(v3(0, 0.010 * H, 0), v3(0.056 * H, 0.052 * H, 0.054 * H), 5, 8, HIDE);
     return b.toMesh();
 }
 
 fn forearmMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     const len = heromod.SEG_FOREARM * H;
-    b.addCapsule(v3(0, 0, 0), v3(0, -len * 1.34, 0), 0.040 * H, 0.030 * H, 9, HIDE);
+    art.mottled(&b, v3(0, -len * 0.38, -0.009 * H), v3(0.047 * H, len * 0.39, 0.050 * H), 7, 11, HIDE_DK, HIDE_LT, 5);
+    b.addCapsule(v3(0, 0, 0), v3(0, -len, 0), 0.040 * H, 0.030 * H, 9, HIDE);
     b.addBlob(v3(0, 0.006 * H, 0), v3(0.046 * H, 0.044 * H, 0.045 * H), 4, 7, HIDE);
     return b.toMesh();
 }
 
 fn handMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xB30A);
     b.setMat(.hide);
     b.addBlob(v3(0, -0.024 * H, 0.004 * H), v3(0.028 * H, 0.034 * H, 0.024 * H), 4, 8, HIDE);
@@ -1286,33 +1298,44 @@ fn handMesh() rl.Mesh {
 }
 
 fn bellMesh() rl.Mesh {
-    var b = Builder.init();
-    var rng = mathx.Rng.init(0xB30B);
+    var b = Builder.figure();
     b.setMat(.gilt);
-    const drop = BELL_DROP;
     const r = BELL_R;
-    b.addBlob(v3(0, 0, 0), v3(r * 0.44, r * 0.30, r * 0.44), 5, 12, BRONZE_DK);
-    b.addCapsule(v3(0, -r * 0.12, 0), v3(0, -drop * 0.46, 0), r * 0.52, r * 0.82, 14, BRONZE);
-    b.addCapsule(v3(0, -drop * 0.44, 0), v3(0, -drop * 0.88, 0), r * 0.84, r * 1.0, 14, BRONZE);
-    b.addCapsule(v3(0, -drop * 0.86, 0), v3(0, -drop, 0), r * 1.02, r * 0.98, 14, BRONZE_LIP);
-    inline for (.{ 0.34, 0.66 }) |u| {
-        const y = -drop * u;
-        b.addCapsule(
-            v3(0, y, 0),
-            v3(0.004 * H * rng.signed(), y - drop * 0.045, 0),
-            r * (0.62 + 0.28 * u) * 1.035,
-            r * (0.62 + 0.28 * u) * 1.03,
-            14,
-            BRONZE_DK,
-        );
+    const profile = [_][2]f32{
+        .{ 0.02, 0.24 }, .{ 0.64, 0.40 }, .{ 0.74, 0.72 }, .{ 0.95, 1.0 },
+        .{ 1.0, 1.0 }, .{ 1.0, 0.94 }, .{ 0.86, 0.86 }, .{ 0.80, 0.76 },
+        .{ 0.75, 0.58 }, .{ 0.73, 0.39 }, .{ 0.74, 0.36 }, .{ 0.70, 0.34 },
+        .{ 0.65, 0.20 }, .{ 0.49, 0.10 }, .{ 0.22, 0.04 },
+    };
+    for (0..28) |j| {
+        const a = std.math.tau * @as(f32, @floatFromInt(j)) / 28;
+        const t = a + std.math.tau / 28.0;
+        const p = v3(@sin(a) * r, 0, @cos(a) * r);
+        const q = v3(@sin(t) * r, 0, @cos(t) * r);
+        var lo: [2]rl.Vector3 = undefined;
+        for (profile, 0..) |row, i| {
+            const y = -row[1] * BELL_DROP;
+            const hi = [2]rl.Vector3{ v3(p.x * row[0], y, p.z * row[0]), v3(q.x * row[0], y, q.z * row[0]) };
+            if (i != 0) {
+                const n = mathx.normV(mathx.crossV(mathx.subV(lo[1], lo[0]), mathx.subV(hi[0], lo[0])));
+                const col = switch (i) {
+                    1, 2, 3 => BRONZE_DK,
+                    4, 5, 10, 11 => BRONZE_LIP,
+                    else => BRONZE,
+                };
+                b.quad(lo[0], lo[1], hi[1], hi[0], n, col);
+            }
+            lo = hi;
+        }
     }
+    b.addBlob(v3(0, 0, 0), v3(r * 0.34, r * 0.22, r * 0.34), 6, 14, BRONZE_DK);
     b.setMat(.leather);
     b.addBox(v3(0, r * 0.20, 0), v3(r * 0.34, 0, 0), v3(0, r * 0.16, 0), v3(0, 0, r * 0.10), STRAP);
     return b.toMesh();
 }
 
 fn clapperMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.gilt);
     b.addCapsule(v3(0, -BELL_DROP * 0.20, 0), v3(0, -BELL_DROP * 0.74, 0), 0.010 * H, 0.014 * H, 6, BRONZE_DK);
     b.addBlob(v3(0, -BELL_DROP * 0.78, 0), v3(BELL_R * 0.30, BELL_R * 0.30, BELL_R * 0.30), 4, 8, BRONZE_LIP);

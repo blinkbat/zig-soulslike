@@ -106,7 +106,12 @@ pub fn pushOut(p: rl.Vector3, pr: f32, s: Solid) rl.Vector3 {
     const d2 = dx * dx + dz * dz;
     if (d2 >= mind * mind) return p;
     const d = @sqrt(d2);
-    if (d < 1e-5) return v3(p.x + mind, p.y, p.z);
+    if (d < 1e-5) {
+        if (s.a.x == s.b.x and s.a.z == s.b.z) return v3(q.x + mind, p.y, q.z);
+        const f = frameOf(s);
+        const side: f32 = if (dz * f.ux - dx * f.uz < 0) -1 else 1;
+        return v3(q.x - side * f.uz * mind, p.y, q.z + side * f.ux * mind);
+    }
     const k = (mind - d) / d;
     return v3(p.x + dx * k, p.y, p.z + dz * k);
 }
@@ -284,6 +289,12 @@ test "dead-centre push is finite and separates" {
     const s = circle(0, 0, 1.0);
     const out = pushOut(v3(0, 0, 0), 0.5, s);
     try std.testing.expect(std.math.isFinite(out.x) and out.x > 1.0);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), gap(out, s), 1e-5);
+    for ([_]Solid{ capsule(-4, 0, 4, 0, 1), capsule(-4, -4, 4, 4, 1) }) |wall| {
+        const clear = pushOut(v3(0, 2, 0), 0.5, wall);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5), gap(clear, wall), 1e-5);
+        try std.testing.expectEqual(@as(f32, 2), clear.y);
+    }
 }
 
 test "resolve returns a clear actor UNTOUCHED, and pushes an overlapping one out of everything" {

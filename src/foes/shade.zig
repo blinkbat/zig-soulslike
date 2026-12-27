@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -495,10 +496,8 @@ pub const Shade = struct {
         }
         self.justDied = false;
         self.parried = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.elapsed += dt;
         self.t += dt / spec(self.role).slow;
         self.vit.tick(dt);
@@ -921,7 +920,7 @@ pub const Shade = struct {
 
         wx[TORSO] = placeAt(REST[TORSO], mul(rx(leanDeg), rz(mathx.sinf(self.elapsed * (0.41 + 0.07 * (self.seed - 0.5)) + self.seed * 7.7) * 2.4)), wx[ROOT]);
         wx[COWL] = placeAt(REST[COWL], mul(
-            rx(-leanDeg * 0.35 + self.head),
+            rx(-leanDeg * 0.35 + self.head + (if (self.role == .mourner) @as(f32, 8) else -4) * art.glance(self.elapsed * 0.43, self.seed)),
             ry(mathx.sinf(self.elapsed * 0.33 + self.seed * 4.0) * 5.0),
         ), wx[TORSO]);
 
@@ -1063,7 +1062,7 @@ fn buildMeshes(pal: Pal) [N]rl.Mesh {
 }
 
 fn emptyMesh(pal: Pal) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addBlob(v3(0, 0, 0), v3(0.004, 0.004, 0.004), 3, 4, pal.shroudDk);
     return b.toMesh();
@@ -1076,7 +1075,7 @@ fn clothFace(b: *Builder, points: [4]rl.Vector3, col: rl.Color) void {
 }
 
 fn shroudMesh(pal: Pal) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(4409);
     b.setMat(.cloth);
     const profile = [_][2]f32{
@@ -1111,9 +1110,14 @@ fn shroudMesh(pal: Pal) rl.Mesh {
     return b.toMesh();
 }
 fn cowlMesh(pal: Pal) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(9127);
     b.setMat(.cloth);
+    const mourning = pal.role == .mourner;
+    art.ruff(&b, v3(0, 0.015 * H, -0.014 * H), 0.054 * H, 0.059 * H, pal.shroudDk, pal.shroudLt, .{ .count = 18, .seed = 102, .reach = 0.111 * H, .fall = if (mourning) 0.25 * H else 0.127 * H, .width = 0.033 * H, .sweep = 0.84 });
+    for ([_]f32{ -1, 1 }) |s| {
+        art.plume(&b, v3(0, 0.122 * H, 0.032 * H), v3(s * 0.106 * H, 0.104 * H, 0.10 * H), v3(s * 0.072 * H, (if (mourning) @as(f32, -0.212) else -0.068) * H, 0.102 * H), v3(s * 0.022 * H, 0.024 * H, 0), pal.shroudLt, pal.shroudDk);
+    }
     b.addBlob(v3(0, 0.055 * H, -0.010 * H), v3(0.083 * H, 0.098 * H, 0.086 * H), 10, 18, pal.shroud);
     b.addBlob(v3(rng.range(-0.006, 0.006) * H, 0.118 * H, -0.030 * H), v3(0.050 * H, 0.052 * H, 0.048 * H), 8, 14, pal.shroudLt);
     b.addBlob(v3(0, 0.010 * H, -0.056 * H), v3(0.072 * H, 0.070 * H, 0.048 * H), 8, 14, pal.shroudDk);
@@ -1129,7 +1133,7 @@ fn cowlMesh(pal: Pal) rl.Mesh {
 }
 
 fn armMesh(pal: Pal, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.cloth);
     b.addCapsule(
@@ -1145,7 +1149,7 @@ fn armMesh(pal: Pal, seed: u64) rl.Mesh {
 }
 
 fn forearmMesh(pal: Pal, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.cloth);
     b.addCapsule(
@@ -1160,7 +1164,7 @@ fn forearmMesh(pal: Pal, seed: u64) rl.Mesh {
 }
 
 fn handMesh(pal: Pal, side: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.cloth);
     b.addBlob(v3(0, -0.012 * H, 0.004 * H), v3(0.026 * H, 0.024 * H, 0.020 * H), 4, 8, pal.limb);
@@ -1179,7 +1183,7 @@ fn handMesh(pal: Pal, side: f32, seed: u64) rl.Mesh {
 }
 
 fn tatterMesh(pal: Pal, len: f32, ang: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.cloth);
     const tangent = v3(-mathx.sinf(ang), 0, mathx.cosf(ang));
@@ -1206,7 +1210,7 @@ fn tatterMesh(pal: Pal, len: f32, ang: f32, seed: u64) rl.Mesh {
     return b.toMesh();
 }
 pub fn wispMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addBlob(mathx.zero3, v3(0.080, 0.080, 0.180), 7, 11, mathx.withAlpha(WISP_DK, 120));
     b.addBlob(v3(0, 0, 0.022), v3(0.042, 0.042, 0.100), 6, 9, mathx.withAlpha(WISP_COL, 45));

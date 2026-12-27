@@ -120,6 +120,7 @@ pub const MapName = struct {
 /// RAIL 0 IS THE FILE'S ORIGINAL `bosses:` ROW AND STAYS THAT WAY: a save written before the duo existed describes one rail, and a row nobody wrote reads back as nobody dead.
 pub const BOSS_RAILS: usize = 4;
 pub const BossBits = [BOSS_RAILS][wf.MAX_PER_KIND]bool;
+pub const NO_BOSSES = std.mem.zeroes(BossBits);
 
 pub const Drop = struct {
     at: rl.Vector3 = mathx.zero3,
@@ -181,7 +182,7 @@ pub const Data = struct {
     pickupTaken: [pickupmod.CAP]bool = [_]bool{false} ** pickupmod.CAP,
     ground: [pickupmod.CAP]Drop = [_]Drop{.{}} ** pickupmod.CAP,
     groundN: usize = 0,
-    bossDead: BossBits = [_][wf.MAX_PER_KIND]bool{[_]bool{false} ** wf.MAX_PER_KIND} ** BOSS_RAILS,
+    bossDead: BossBits = NO_BOSSES,
     seen: [item.NK]bool = [_]bool{false} ** item.NK,
     /// One bit a chart cell (`mapart.Seen`) — the widest row the file carries.
     seenMap: [mapart.SEEN_CELLS]bool = [_]bool{false} ** mapart.SEEN_CELLS,
@@ -266,8 +267,12 @@ pub const Shelf = struct {
     /// The file parses (so `peek` filled `head`) but the run behind it will not open. Clearing `head` alone offers the
     /// slot for a new game over the top of a live save.
     pub fn refused(self: *Shelf, i: usize) void {
+        self.refusedFile(i, path(i));
+    }
+
+    fn refusedFile(self: *Shelf, i: usize, file: []const u8) void {
         self.head[i] = null;
-        self.unreadable[i] = onDisk(i);
+        self.unreadable[i] = onDisk(file);
     }
 };
 
@@ -285,41 +290,36 @@ fn surveyRaw() Shelf {
     var sh = Shelf{};
     for (0..SLOTS) |i| {
         sh.head[i] = peek(i);
-        sh.unreadable[i] = sh.head[i] == null and onDisk(i);
+        sh.unreadable[i] = sh.head[i] == null and onDisk(path(i));
     }
     return sh;
 }
 
-fn onDisk(i: usize) bool {
-    std.fs.cwd().access(path(i), .{}) catch return false;
+fn onDisk(file: []const u8) bool {
+    std.fs.cwd().access(file, .{}) catch return false;
     return true;
 }
 
 pub fn peek(i: usize) ?Head {
-    var d = Data{};
-    if (!parseFile(path(i), &d)) return null;
-    var taken: u32 = 0;
-    for (d.tree) |t| taken += @intFromBool(t);
-    return .{ .level = taken + 1, .souls = d.souls, .playtime = d.elapsed, .map = MapName.of(d.mapName()) };
+    return peekFile(path(i));
 }
 
-/// The world a slot was written in, read without loading the run: `game.loadGame` opens this map before it scatters
-/// the file. It is the FIRST read of the slot and owes `drain`'s rule — unwaited, it is the read that crosses a
-/// half-written file.
-pub fn mapOf(i: usize) ?MapName {
-    drain();
-    return mapOfFile(path(i));
-}
-
-pub fn mapOfFile(file: []const u8) ?MapName {
+fn peekFile(file: []const u8) ?Head {
     var d = Data{};
     if (!parseFile(file, &d)) return null;
-    return MapName.of(d.mapName());
+    const tree = ptree.Tree{ .taken = d.tree };
+    return .{ .level = tree.level(), .souls = d.souls, .playtime = d.elapsed, .map = MapName.of(d.mapName()) };
 }
 
-pub fn read(i: usize, s: Slot) bool {
+pub fn snapshot(i: usize) ?Data {
     drain();
-    return readFrom(path(i), s);
+    return snapshotFile(path(i));
+}
+
+fn snapshotFile(file: []const u8) ?Data {
+    var d = Data{};
+    if (!parseFile(file, &d)) return null;
+    return d;
 }
 
 /// THE DISK IS OFF THE FRAME, AND `gather` IS NOT: the snapshot is taken on the MAIN thread — it reads live game state through the view — and only
@@ -345,7 +345,7 @@ pub const Done = struct { ok: bool, slot: usize, shelf: Shelf };
 
 /// Refused OUTRIGHT, never truncated: either fault writes a clean slot that reads back unloadable. TOO LONG —
 /// `MapName.of` clamps it and a clamped name no longer matches. A SPACE — the row is read back with a whitespace
-/// tokeniser, so `readFrom` compares the first word against the whole path. Every writer of a map name asks here.
+/// tokeniser, so `restore` compares the first word against the whole path. Every writer of a map name asks here.
 pub fn refuses(map: []const u8) ?[]const u8 {
     if (map.len > MAP_CAP) return "is longer than a slot can hold";
     for (map) |c| {
@@ -479,14 +479,7 @@ pub fn writeTo(file: []const u8, s: Slot) bool {
 fn writeData(file: []const u8, d: *const Data) bool {
     var tmpBuf: [MAP_CAP + 16]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tmpBuf, "{s}.tmp", .{file}) catch return false;
-    {
-        const f = std.fs.cwd().createFile(tmp, .{}) catch return false;
-        defer f.close();
-        render(f.writer(), d) catch {
-            std.fs.cwd().deleteFile(tmp) catch {};
-            return false;
-        };
-    }
+    writeTemp(tmp, d) catch return false;
     std.fs.cwd().rename(tmp, file) catch {
         std.fs.cwd().deleteFile(tmp) catch {};
         return false;
@@ -494,11 +487,23 @@ fn writeData(file: []const u8, d: *const Data) bool {
     return true;
 }
 
-pub fn readFrom(file: []const u8, s: Slot) bool {
-    var d = Data{};
-    if (!parseFile(file, &d)) return false;
+fn writeTemp(tmp: []const u8, d: *const Data) !void {
+    const f = try std.fs.cwd().createFile(tmp, .{});
+    errdefer std.fs.cwd().deleteFile(tmp) catch {};
+    defer f.close();
+    var buf = std.io.bufferedWriter(f.writer());
+    try render(buf.writer(), d);
+    try buf.flush();
+}
+
+fn readFrom(file: []const u8, s: Slot) bool {
+    const d = snapshotFile(file) orelse return false;
+    return restore(&d, s);
+}
+
+pub fn restore(d: *const Data, s: Slot) bool {
     if (!std.mem.eql(u8, d.mapName(), s.map)) return false;
-    scatter(&d, s);
+    scatter(d, s);
     return true;
 }
 
@@ -1294,7 +1299,7 @@ const Live = struct {
     trig: trigmod.Runtime = .{},
     chests: chestmod.Chests = undefined,
     pickups: pickupmod.Pickups = .{},
-    bosses: BossBits = [_][wf.MAX_PER_KIND]bool{[_]bool{false} ** wf.MAX_PER_KIND} ** BOSS_RAILS,
+    bosses: BossBits = NO_BOSSES,
     award: awardmod.Award = .{},
     seenMap: mapart.Seen = .{},
 
@@ -1449,13 +1454,16 @@ test "A SAVE CARRIES ITS OWN WORLD — the map is readable without loading the r
     s.map = ELSEWHERE;
     try testing.expect(writeTo(tmp, s));
 
-    const got = mapOfFile(tmp) orelse return error.TestUnexpectedResult;
+    const d = snapshotFile(tmp) orelse return error.TestUnexpectedResult;
+    const got = MapName.of(d.mapName());
     try testing.expect(got.is(ELSEWHERE));
     try testing.expect(!got.is(wf.START_MAP));
     try testing.expect(wf.namesAMap(got.name()));
     std.debug.print("\n  a slot names its own world: {s}\n", .{got.name()});
 
-    try testing.expectEqual(@as(?MapName, null), mapOfFile("save.no_such_file.dat"));
+    try std.fs.cwd().deleteFile(tmp);
+    try testing.expect(snapshotFile(tmp) == null);
+    try testing.expect(restore(&d, s));
 }
 
 test "AN UNREADABLE SLOT IS NOT A FREE ONE — offered for a new game it is overwritten, and nothing ever said it was there" {
@@ -1479,26 +1487,25 @@ test "AN UNREADABLE SLOT IS NOT A FREE ONE — offered for a new game it is over
 }
 
 test "A SLOT THE GAME REFUSED IS NOT A FREE ONE — the file reads fine and the RUN behind it is what would not open" {
-    defer useDevShelf(false);
-    useDevShelf(true);
+    const tmp = "save.test.refused.dat";
     const i = SLOTS - 1;
-    defer std.fs.cwd().deleteFile(path(i)) catch {};
-    try std.fs.cwd().writeFile(.{ .sub_path = path(i), .data = "version: 1\nmap: " ++ wf.DIR ++ "/test_gone" ++ wf.EXT ++ "\n" });
+    defer std.fs.cwd().deleteFile(tmp) catch {};
+    try std.fs.cwd().writeFile(.{ .sub_path = tmp, .data = "version: 1\nmap: " ++ wf.DIR ++ "/test_gone" ++ wf.EXT ++ "\n" });
 
     var sh = Shelf{};
     for (sh.head[0..i]) |*h| h.* = .{ .level = 1, .souls = 0, .playtime = 1 };
-    sh.head[i] = peek(i);
+    sh.head[i] = peekFile(tmp);
     try testing.expect(sh.head[i] != null and sh.full());
 
     // `game.loadGame` refuses this one: the file parses, its `map:` names no world that will load.
-    sh.refused(i);
+    sh.refusedFile(i, tmp);
     try testing.expectEqual(@as(?Head, null), sh.head[i]);
     try testing.expect(sh.unreadable[i] and sh.holds(i));
     try testing.expectEqual(@as(?usize, null), sh.firstFree());
 
     // …and once the file really is gone the same call hands the slot back.
-    try std.fs.cwd().deleteFile(path(i));
-    sh.refused(i);
+    try std.fs.cwd().deleteFile(tmp);
+    sh.refusedFile(i, tmp);
     try testing.expect(!sh.holds(i));
     try testing.expectEqual(@as(?usize, i), sh.firstFree());
 }
@@ -1555,13 +1562,10 @@ test "a slot's head is counted off the file, level included" {
     a.tree.taken[9] = true;
     try testing.expect(writeTo(tmp, a.slot()));
 
-    var d = Data{};
-    try testing.expect(parseFile(tmp, &d));
-    var taken: u32 = 0;
-    for (d.tree) |t| taken += @intFromBool(t);
-    try testing.expectEqual(@as(u32, 4), taken + 1);
-    try testing.expectEqual(@as(u32, 2500), d.souls);
-    try testing.expectApproxEqAbs(@as(f32, 3661), d.elapsed, 0.01);
+    const head = peekFile(tmp) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(u32, 4), head.level);
+    try testing.expectEqual(@as(u32, 2500), head.souls);
+    try testing.expectApproxEqAbs(@as(f32, 3661), head.playtime, 0.01);
 }
 
 test "a name too long to store is a refused save, not a truncated one" {

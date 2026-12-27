@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -30,8 +31,8 @@ const ZERK_CLOTH = rgba(101, 57, 51, 255);
 const ZERK_CLOTH_DK = rgba(63, 35, 32, 255);
 const SLING_CLOTH = rgba(62, 88, 46, 255);
 const SLING_CLOTH_DK = rgba(38, 55, 29, 255);
-const PRIEST_CLOTH = rgba(123, 121, 117, 255);
-const PRIEST_CLOTH_DK = rgba(76, 75, 72, 255);
+const PRIEST_CLOTH = rgba(105, 95, 74, 255);
+const PRIEST_CLOTH_DK = rgba(43, 34, 21, 255);
 
 fn fabric(r: Role) [2]rl.Color {
     return switch (r) {
@@ -488,10 +489,8 @@ pub const Kobold = struct {
         self.justDied = false;
         self.parried = false;
         self.deflect.tick(dt);
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.elapsed += dt;
         self.t += dt * self.vit.hasteMult();
         self.vit.tick(dt);
@@ -982,7 +981,7 @@ pub const Kobold = struct {
         } else if (self.state == .dash or crouch > 0.5 or self.moving < 0.25) {
             self.plantedLegs(&wx, fly);
         } else {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         }
         self.poseUpper(&wx, dk, stunAmt, prot, o);
         heromod.deflectUpper(&wx, self.deflect.spring.v, self.facing, self.chopLeftHand);
@@ -1046,7 +1045,8 @@ pub const Kobold = struct {
         for (0..TAIL_N) |i| {
             const fi = @as(f32, @floatFromInt(i));
             const lagPh = self.phase - fi * 0.085;
-            const yaw = swayAmp * mathx.sinf(twoPi * lagPh) * (0.45 + 0.16 * fi);
+            const flick = art.glance(self.elapsed * 1.4 - fi * 0.17, self.seed);
+            const yaw = 2.2 * fi * flick * (1 - m) * (1 - dk) + swayAmp * mathx.sinf(twoPi * lagPh) * (0.45 + 0.16 * fi);
             const pitch = (if (i == 0) TAIL_SET else TAIL_CURL) + clamp + 3.0 * mathx.sinf(twoPi * 2.0 * lagPh) * m;
             acc = mul(mul(rx(-pitch), ry(yaw)), acc);
             self.tailXf[i] = acc;
@@ -1330,7 +1330,7 @@ const JAW_PIVOT = v3(0, 0.020 * H, -0.006 * H);
 const GAPE_DEG: f32 = 34.0;
 
 fn skullMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x4B0B01D);
     const s = H;
     b.addBlob(v3(0, 0.032 * s, 0.004 * s), v3(0.066 * s, 0.058 * s, 0.070 * s), 8, 14, FUR);
@@ -1338,6 +1338,12 @@ fn skullMesh() rl.Mesh {
     b.addCapsule(v3(-0.050 * s, 0.044 * s, 0.044 * s), v3(0.050 * s, 0.044 * s, 0.044 * s), 0.017 * s, 0.017 * s, 7, FUR_LT);
     for ([_]f32{ -1, 1 }) |side| {
         b.addBlob(v3(side * 0.044 * s, 0.016 * s, 0.022 * s), v3(0.024 * s, 0.026 * s, 0.030 * s), 6, 11, FUR);
+    }
+    for ([_]f32{ -1, 1 }) |side| {
+        const tip = v3(side * 0.136 * s, (0.112 + side * 0.013) * s, -0.073 * s);
+        const bend = v3(side * 0.105 * s, 0.049 * s, -0.006 * s);
+        art.plume(&b, v3(side * 0.034 * s, 0.020 * s, 0), bend, tip, v3(-side * 0.022 * s, 0.041 * s, 0), FUR_LT, FUR_DK);
+        art.plume(&b, v3(side * 0.046 * s, 0.024 * s, 0.008 * s), bend, v3(tip.x * 0.91, tip.y * 0.85, tip.z * 0.60), v3(-side * 0.011 * s, 0.023 * s, 0), MUZZLE, FUR_DK);
     }
     const noseZ = (0.040 + SNOUT_LEN) * s;
     b.addCapsule(v3(0, 0.024 * s, 0.040 * s), v3(0, 0.024 * s - SNOUT_DROP * s, noseZ), 0.040 * s, 0.030 * s, 9, MUZZLE);
@@ -1367,7 +1373,7 @@ fn skullMesh() rl.Mesh {
 }
 
 fn jawMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x9A4);
     const s = H;
     const noseZ = (0.040 + SNOUT_LEN) * s;
@@ -1382,7 +1388,7 @@ fn jawMesh() rl.Mesh {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x4EC0);
     const s = H;
     b.addCapsule(v3(0, 0, 0), v3(0, 0.048 * s, 0.010 * s), 0.050 * s, 0.044 * s, 8, FUR);
@@ -1393,7 +1399,7 @@ fn neckMesh() rl.Mesh {
 }
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xBE17);
     const s = H;
     b.addBlob(v3(0, 0.014 * s, 0), v3(0.092 * s, 0.066 * s, 0.076 * s), 5, 9, FUR);
@@ -1404,26 +1410,19 @@ fn pelvisMesh() rl.Mesh {
 }
 
 fn loinMesh(r: Role) rl.Mesh {
-    var b = Builder.init();
-    var rng = mathx.Rng.init(0xBE17);
-    const s = H;
+    var b = Builder.figure();
     const col = fabric(r);
     b.setMat(.cloth);
-    for ([_]f32{ 1, -1 }) |sz| {
-        const zf = sz * 0.062 * s;
-        b.addCube(v3(0, -0.006 * s, zf), v3(0.150 * s, 0.086 * s, 0.026 * s), col[0]);
-        var i: i32 = 0;
-        while (i < 8) : (i += 1) {
-            if (rng.float() < 0.14) continue;
-            const rx0 = (@as(f32, @floatFromInt(i)) - 3.5) * 0.036 * s;
-            const drop = rng.range(0.030, 0.086) * s;
-            b.addCube(
-                v3(rx0 + rng.signed() * 0.006 * s, -0.048 * s - drop * 0.5, zf + rng.signed() * 0.004 * s),
-                v3(0.030 * s, drop, 0.020 * s),
-                if (rng.float() < 0.4) col[1] else col[0],
-            );
-        }
-    }
+    propart.clothInto(&b, &.{
+        .{ -0.008, -0.135, 0.004, 0.207, 0.147 },
+        .{ 0, -0.065, 0, 0.199, 0.140 },
+        .{ 0, 0.004, 0, 0.183, 0.127 },
+        .{ 0, 0.030, 0, 0.131, 0.108 },
+    }, 0xBE17, col[1], col[0], .{ .ragged = true, .hemLo = -0.034, .hemHi = 0.031, .scale = H, .sides = 27, .fold = 0.057, .mix = 0.8 });
+    b.addBlob(v3(0, 0.019 * H, 0), v3(0.177 * H, 0.020 * H, 0.133 * H), 6, 19, HIDE);
+    b.setMat(.leather);
+    b.addCapsule(v3(-0.077 * H, 0.023 * H, 0.113 * H), v3(-0.093 * H, -0.115 * H, 0.136 * H), 0.014 * H, 0.011 * H, 7, HIDE);
+    b.addBlob(v3(-0.076 * H, 0.021 * H, 0.119 * H), v3(0.026 * H, 0.020 * H, 0.012 * H), 6, 10, HIDE_LT);
     return b.toMesh();
 }
 
@@ -1432,7 +1431,7 @@ fn clothLoft(b: *Builder, rings: []const [5]f32, seed: u64, ragged: bool) void {
 }
 
 fn hatMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     b.addBlob(v3(0, 0.060 * H, 0.006 * H), v3(0.073 * H, 0.013 * H, 0.073 * H), 5, 16, fabric(.priest)[1]);
     clothLoft(&b, &.{
@@ -1449,7 +1448,7 @@ fn hatMesh() rl.Mesh {
 }
 
 fn robeMesh(skirt: bool) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.cloth);
     if (skirt) {
         clothLoft(&b, &.{
@@ -1466,11 +1465,13 @@ fn robeMesh(skirt: bool) rl.Mesh {
             .{ -0.003, 0.082, 0.002, 0.138, 0.143 },
             .{ -0.002, 0.118, -0.004, 0.081, 0.088 },
         }, 0x0BE, false);
+        art.ruff(&b, v3(0, 0.110 * H, 0), 0.080 * H, 0.081 * H, rgba(32, 16, 12, 255), rgba(145, 85, 24, 255), .{ .count = 17, .seed = 178, .reach = 0.119 * H, .fall = 0.153 * H, .width = 0.038 * H });
+        b.addBlob(v3(0, -0.013 * H, 0.179 * H), v3(0.031 * H, 0.045 * H, 0.017 * H), 6, 9, rgba(146, 85, 31, 255));
     }
     return b.toMesh();
 }
 fn lumbarMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x10BA);
     const s = H;
     b.addCapsule(v3(0, -0.030 * s, -0.004 * s), v3(0, 0.058 * s, -0.004 * s), 0.091 * s, 0.112 * s, 12, FUR);
@@ -1479,10 +1480,11 @@ fn lumbarMesh() rl.Mesh {
 }
 
 fn ribcageMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x21BC);
     const s = H;
     const rib = RIB_HALF;
+    art.ruff(&b, v3(0, 0.080 * s, 0), 0.095 * s, 0.103 * s, FUR_DK, FUR_LT, .{ .count = 23, .seed = 79, .reach = 0.090 * s, .fall = 0.123 * s, .width = 0.037 * s });
     b.addBlob(v3(0, 0.020 * s, 0.002 * s), v3(rib * s, 0.100 * s, 0.158 * s), 5, 9, FUR);
     b.addBlob(v3(0, -0.030 * s, 0.004 * s), v3((rib - 0.014) * s, 0.058 * s, 0.140 * s), 4, 8, FUR_DK);
     b.addBox(v3(0.042 * s, 0.020 * s, 0.074 * s), v3(0.034 * s, 0.104 * s, 0.007 * s), v3(-0.038 * s, 0.012 * s, 0), v3(0, 0, 0.012 * s), HIDE);
@@ -1503,7 +1505,7 @@ const TAIL_WHIP_CHOP = 34.0;
 const TAIL_WHIP_HURT = 52.0;
 
 fn tailMesh(i: usize) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x7A11 + i * 977);
     const s = H;
     const k0 = @as(f32, @floatFromInt(i)) / TAIL_N;
@@ -1518,7 +1520,7 @@ fn tailMesh(i: usize) rl.Mesh {
 }
 
 fn limbMesh(seed: u64, len: f32, r0: f32, r1: f32, col: rl.Color, tufts: i32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     const s = H;
     const kink = rng.signed() * 0.006 * s;
@@ -1530,7 +1532,7 @@ fn limbMesh(seed: u64, len: f32, r0: f32, r1: f32, col: rl.Color, tufts: i32) rl
 }
 
 fn handMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     const s = H;
     b.addBlob(v3(0, -0.020 * s, 0.004 * s), v3(0.025 * s, 0.028 * s, 0.019 * s), 3, 7, FUR);
@@ -1546,7 +1548,7 @@ fn handMesh(seed: u64) rl.Mesh {
 }
 
 fn footMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     const s = H;
     b.addBlob(v3(0, -0.031 * s, 0.073 * s), v3(0.047 * s, 0.017 * s, 0.116 * s), 4, 8, FUR_DK);
@@ -1573,7 +1575,7 @@ fn staffCrown() rl.Vector3 {
 const SLING_LEN = 0.190;
 
 fn axeMesh(seed: u64, side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     const s = H;
     const grip = gripAt(s);
@@ -1611,7 +1613,7 @@ fn axeMesh(seed: u64, side: f32) rl.Mesh {
 }
 
 fn staffMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x57AFF);
     const s = H;
     const grip = gripAt(s);
@@ -1648,7 +1650,7 @@ fn slingPouch() rl.Vector3 {
 }
 
 fn slingMesh(loaded: bool) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     const s = H;
     const grip = gripAt(s);
     const pouch = slingPouch();
@@ -1678,7 +1680,7 @@ fn slingMesh(loaded: bool) rl.Mesh {
 
 const CLUMP_TONGUES = 8;
 pub fn clumpMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x570E);
     b.addBlob(mathx.zero3, v3(0.055 * rng.range(0.9, 1.2), 0.050 * rng.range(0.9, 1.2), 0.058), 4, 7, CLUMP_CHAR);
     b.addBlob(mathx.zero3, v3(0.062, 0.058, 0.065), 3, 8, EMBER_CORE);
@@ -1718,7 +1720,7 @@ fn buildMeshes() [N]rl.Mesh {
     mesh[SHR] = limbMesh(0x740A, SEG_UPARM, 0.055, 0.044, FUR, 19);
     mesh[ELR] = limbMesh(0x740B, SEG_FOREARM, 0.044, 0.033, FUR, 20);
     mesh[WRR] = handMesh(0x740C);
-    var empty = Builder.init();
+    var empty = Builder.figure();
     empty.addBlob(mathx.zero3, v3(0.0001, 0.0001, 0.0001), 2, 3, FUR);
     mesh[KIT] = empty.toMesh();
     return mesh;
@@ -1892,7 +1894,7 @@ pub const Warband = struct {
         var best: ?usize = null;
         var worst: f32 = 1.0;
         for (self.liveConst(), 0..) |*k, i| {
-            if (!foe.corporeal(k)) continue;
+            if (!foe.present(k)) continue;
             if (!k.vit.needsHeal(HEAL_SLACK)) continue;
             if (mathx.distXZ(from, k.pos) > HEAL_RANGE) continue;
             const f = k.vit.hpFrac();
@@ -1907,7 +1909,7 @@ pub const Warband = struct {
         var best: ?usize = null;
         var near: f32 = HEAL_RANGE;
         for (self.liveConst(), 0..) |*k, i| {
-            if (!foe.corporeal(k)) continue;
+            if (!foe.present(k)) continue;
             if (k.role == .priest) continue;
             if (k.vit.ail(.berserk).meter > 0 or k.vit.ailOn(.berserk)) continue;
             const d = mathx.distXZ(from, k.pos);
@@ -1949,6 +1951,21 @@ test "the berserker's recovery is a REAL opening, and his poise is glass" {
     try std.testing.expect(ZERK_RECOVER > flurry * 0.8);
     try std.testing.expect(ZERK_RECOVER > combat.FOE_HEAVY_STUN_DUR * 0.5);
     try std.testing.expect(spec(.berserker).poise < spec(.slinger).poise);
+}
+
+test "the priest skips absent allies for both rites" {
+    const w = try std.testing.allocator.create(Warband);
+    defer std.testing.allocator.destroy(w);
+    w.* = .{ .model = undefined, .n = 1 };
+    const k = &w.band[0];
+    k.* = Kobold.spawnAs(.berserker, mathx.zero3, 0, 1, 0.3);
+    k.vit.hp = 1;
+    k.leash.win.in = 0;
+    try std.testing.expect(w.neediestIdx(mathx.zero3) == null);
+    try std.testing.expect(w.unrousedIdx(mathx.zero3) == null);
+    k.leash.win.in = 1;
+    try std.testing.expect(w.neediestIdx(mathx.zero3) != null);
+    try std.testing.expect(w.unrousedIdx(mathx.zero3) != null);
 }
 
 test "the priest is the priority target, and the numbers say so" {

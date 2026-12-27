@@ -2,8 +2,7 @@ const std = @import("std");
 
 /// 193.7 MB of slabs measured across 35 rows; Windows commits stack lazily, so this is address space, not memory. The test binary needs the same: a `Map` is 5.8 MB and a round-trip test holds two in a frame.
 /// **`Game.init` MATERIALISES EACH GROUP'S `init` RETURN ON THE STACK**, so the slab total is the real ceiling and
-/// at 192 MB the 35th group overflowed at BOOT while every test still passed. `game.STACK_BYTES` is this number
-/// said again where a test can see it, and the slab test asserts against it — keep the two the same.
+/// at 192 MB the 35th group overflowed at BOOT while every test still passed. The slab test reads the same limit.
 const STACK_SIZE: usize = 256 * 1024 * 1024;
 
 pub fn build(b: *std.Build) void {
@@ -17,6 +16,8 @@ pub fn build(b: *std.Build) void {
     });
     const raylib = raylib_dep.module("raylib");
     const raylib_artifact = raylib_dep.artifact("raylib");
+    const limits = b.addOptions();
+    limits.addOption(usize, "stack_bytes", STACK_SIZE);
 
     const exe = b.addExecutable(.{
         .name = "zig-soulslike",
@@ -26,10 +27,6 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    exe.stack_size = STACK_SIZE;
-    exe.linkLibrary(raylib_artifact);
-    exe.root_module.addImport("raylib", raylib);
-    addAssets(b, exe.root_module);
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
@@ -47,10 +44,6 @@ pub fn build(b: *std.Build) void {
         }),
         .filters = if (test_filter) |f| &.{f} else &.{},
     });
-    unit_tests.stack_size = STACK_SIZE;
-    unit_tests.linkLibrary(raylib_artifact);
-    unit_tests.root_module.addImport("raylib", raylib);
-    addAssets(b, unit_tests.root_module);
     const run_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run unit tests");
     checkTestRoster(b);
@@ -73,12 +66,15 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const check_step = b.step("check", "Type-check only — no codegen, no link, no binary");
-    for ([_]*std.Build.Step.Compile{ check_exe, check_tests }) |c| {
+    for ([_]*std.Build.Step.Compile{ exe, unit_tests, check_exe, check_tests }) |c| {
+        c.stack_size = STACK_SIZE;
+        c.root_module.addOptions("limits", limits);
         c.linkLibrary(raylib_artifact);
         c.root_module.addImport("raylib", raylib);
         addAssets(b, c.root_module);
-        check_step.dependOn(&c.step);
     }
+    check_step.dependOn(&check_exe.step);
+    check_step.dependOn(&check_tests.step);
 }
 
 /// Bytes under which a `src/**/*.zig` is a truncation rather than a module — the smallest real one is `foes/foestat.zig` at 2468.

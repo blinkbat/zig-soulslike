@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -237,7 +238,7 @@ const PETAL_WIDE: f32 = 80.0;
 
 const PETAL_LEN: f32 = 0.62 * W;
 const QUILL_R: f32 = 0.015 * W;
-const PETAL_SEGS: u32 = 3;
+const PETAL_SEGS = 12;
 const PETAL_HALFW: f32 = 0.26;
 const PETAL_BOW: f32 = 0.24;
 const PETAL_RECURVE: f32 = 0.18;
@@ -302,8 +303,8 @@ const CALYX = rgba(19, 22, 15, 250);
 const CALYX_LT = rgba(31, 34, 22, 248);
 
 const PETAL_DK = rgba(32, 24, 32, 250);
-const PETAL = rgba(58, 42, 54, 250);
-const PETAL_LT = rgba(92, 70, 82, 248);
+const PETAL = rgba(80, 30, 62, 250);
+const PETAL_LT = rgba(151, 78, 105, 248);
 
 const THROAT_LIP = rgba(138, 108, 44, 168);
 const THROAT = rgba(255, 226, 150, 22);
@@ -528,10 +529,8 @@ pub const Deer = struct {
     }
 
     fn stateStep(self: *Deer, dt: f32, hero: rl.Vector3, bounds: f32) void {
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
 
         self.t += dt;
         self.elapsed += dt;
@@ -814,7 +813,7 @@ pub const Deer = struct {
         heromod.setJoint(&wx, &self.rest, JAW, HEAD, rx(-6.0 - 10.0 * react - 8.0 * wilt));
         const earFlick = 6.0 * mathx.sinf(self.elapsed * 2.3 + self.seed * 5.0) + 14.0 * react;
         heromod.setJoint(&wx, &self.rest, EARL, HEAD, mul(rx(-8.0 - earFlick), rz(22.0 - LOOK_DEG * 0.3 * self.look)));
-        heromod.setJoint(&wx, &self.rest, EARR, HEAD, mul(rx(-8.0 + earFlick), rz(-22.0 - LOOK_DEG * 0.3 * self.look)));
+        heromod.setJoint(&wx, &self.rest, EARR, HEAD, mul(rx(-8.0 + earFlick + 17.0 * art.glance(self.elapsed * 1.38, self.seed)), rz(-22.0 - LOOK_DEG * 0.3 * self.look)));
         heromod.setJoint(&wx, &self.rest, ANTL, HEAD, rz(3.0 * sway));
         heromod.setJoint(&wx, &self.rest, ANTR, HEAD, rz(-3.0 * sway));
 
@@ -1129,7 +1128,8 @@ fn buildLoin(b: *Builder, rng: *mathx.Rng, rest: [N]rl.Vector3) void {
 
 fn buildChest(b: *Builder, rng: *mathx.Rng, rest: [N]rl.Vector3) void {
     b.setMat(.hide);
-    b.addBlob(v3(0, -0.010 * W, 0.02 * W), v3(0.190 * W, 0.238 * W, 0.228 * W), 7, 11, HIDE);
+    art.mottled(b, v3(0, -0.010 * W, 0.02 * W), v3(0.190 * W, 0.238 * W, 0.228 * W), 13, 20, HIDE_DK, HIDE_LT, 6);
+    art.ruff(b, v3(0, 0.067 * W, 0.083 * W), 0.124 * W, 0.140 * W, HIDE, HORN, .{ .count = 21, .seed = 71, .reach = 0.086 * W, .fall = 0.308 * W, .width = 0.045 * W, .sweep = 1.15 });
     b.addBlob(v3(0, 0.112 * W, -0.04 * W), v3(0.150 * W, 0.088 * W, 0.172 * W), 5, 9, HIDE_DK);
     b.addBlob(v3(0, -0.144 * W, 0.03 * W), v3(0.140 * W, 0.080 * W, 0.176 * W), 5, 9, BELLY);
     b.addBlob(v3(0.136 * W, 0.030 * W, 0.02 * W), v3(0.054 * W, 0.126 * W, 0.136 * W), 4, 8, HIDE_LT);
@@ -1284,7 +1284,7 @@ fn buildBloom(b: *Builder, rng: *mathx.Rng, rest: [N]rl.Vector3) void {
     b.addCapsule(mathx.scaleV(dn, 0.14 * W), mathx.scaleV(dn, 0.012 * W), 0.054 * W, 0.064 * W, 9, STALK_DK);
 
     b.setMat(.plant);
-    b.addBlob(v3(0, 0, -0.006 * W), v3(0.168 * W, 0.166 * W, 0.048 * W), 5, 12, CALYX);
+    b.addBlob(v3(0, 0, -0.006 * W), v3(0.168 * W, 0.166 * W, 0.061 * W), 8, 15, CALYX);
 
     b.setMat(.plain);
     b.addBlob(v3(0, 0, 0.004 * W), v3(0.096 * W, 0.096 * W, 0.054 * W), 7, 11, THROAT_LIP);
@@ -1309,7 +1309,7 @@ fn petalTone(t: u8) rl.Color {
 
 fn bladeHalfW(u: f32, maxW: f32) f32 {
     const uc = mathx.clampF(u, 0, 1);
-    return maxW * std.math.pow(f32, mathx.sinf(std.math.pi * (0.06 + 0.94 * uc)), 1.1);
+    return maxW * @max(0.018, mathx.sinf(std.math.pi * (0.06 + 0.94 * uc)));
 }
 
 fn buildPetal(b: *Builder, q: Petal) void {
@@ -1318,27 +1318,41 @@ fn buildPetal(b: *Builder, q: Petal) void {
     const tone = petalTone(q.tone);
     b.setMat(.plant);
 
-    const RIB_END: f32 = 0.86;
-    var at = spineAt(len, 0);
-    var j: u32 = 1;
-    while (j <= PETAL_SEGS) : (j += 1) {
-        const u = RIB_END * @as(f32, @floatFromInt(j)) / @as(f32, @floatFromInt(PETAL_SEGS));
-        const to = spineAt(len, u);
-        b.addCapsule(at, to, quillAt(u - RIB_END / @as(f32, @floatFromInt(PETAL_SEGS)), q), quillAt(u, q), 6, if (u < 0.35) PETAL_DK else tone);
-        at = to;
-    }
-
-    for ([_][2]f32{ .{ 0.30, 0.34 }, .{ 0.74, 0.32 } }, 0..) |row, li| {
-        const u = row[0];
-        const mp = spineAt(len, u);
-        const lift = (0.006 + 0.004 * @as(f32, @floatFromInt(li))) * W;
-        b.addBlob(
-            v3(mp.x, mp.y, mp.z + lift),
-            v3(bladeHalfW(u, maxW), row[1] * len, 0.019 * W),
-            4,
-            9,
-            if (li == 1) PETAL_LT else tone,
-        );
+    var last: [9]rl.Vector3 = undefined;
+    var previous: [9]rl.Color = undefined;
+    const phase = mathx.radians(q.ang);
+    b.addCapsule(v3(0, -0.034 * W, -0.035 * W), mathx.zero3, 0.023 * W, QUILL_R, 8, CALYX);
+    for (0..PETAL_SEGS + 1) |j| {
+        const u = @as(f32, @floatFromInt(j)) / PETAL_SEGS;
+        const mid = spineAt(len, u);
+        const width = bladeHalfW(u, maxW);
+        var row: [last.len]rl.Vector3 = undefined;
+        var colors: [last.len]rl.Color = undefined;
+        for (0..row.len) |k| {
+            const x = @as(f32, @floatFromInt(k)) / 4 - 1;
+            const wave = mathx.sinf(phase + 7 * u + 4 * x);
+            const cup = -0.33 * x * x + 0.115 * wave - 0.075 * mathx.cosf(9 * x);
+            row[k] = mathx.addV(mid, v3(x * width, cup * width, width * x * wave * 0.083));
+            const edge = @abs(x) * @abs(x);
+            colors[k] = mathx.lerpColor(tone, PETAL_LT, 0.42 * edge + 0.36 * u * u + 0.10 * (wave + 1));
+        }
+        if (j > 0) {
+            for (0..row.len - 1) |k| {
+                const a = last[k];
+                const c = row[k + 1];
+                const n = mathx.normVOr(mathx.crossV(mathx.subV(last[k + 1], a), mathx.subV(row[k], a)), v3(0, -1, 0));
+                const back = mathx.scaleV(n, -1);
+                const light = [_]rl.Vector3{n} ** 3;
+                const dark = [_]rl.Vector3{back} ** 3;
+                b.triColored(.{ a, last[k + 1], c }, light, .{ previous[k], previous[k + 1], colors[k + 1] });
+                b.triColored(.{ a, c, row[k] }, light, .{ previous[k], colors[k + 1], colors[k] });
+                b.triColored(.{ c, last[k + 1], a }, dark, .{ colors[k + 1], previous[k + 1], previous[k] });
+                b.triColored(.{ row[k], c, a }, dark, .{ colors[k], colors[k + 1], previous[k] });
+            }
+            if (j < PETAL_SEGS) b.addCapsule(last[4], row[4], quillAt(u - @as(f32, 1) / PETAL_SEGS, q), quillAt(u, q), 6, tone);
+        }
+        last = row;
+        previous = colors;
     }
 }
 
@@ -1349,7 +1363,7 @@ fn quillAt(u: f32, q: Petal) f32 {
 
 fn spineAt(len: f32, u: f32) rl.Vector3 {
     const bow = PETAL_BOW * u * u + PETAL_RECURVE * u * u * u * u * u;
-    return v3(0, len * u, len * bow);
+    return v3(0, len * (bow + 0.196 * mathx.sinf(std.math.pi * u)), len * u);
 }
 
 fn buildTail(b: *Builder, rng: *mathx.Rng, i: usize, rest: [N]rl.Vector3) void {
@@ -1436,8 +1450,19 @@ test "THE FLOWER OPENS FOR THE VOLLEY AND NEVER MOVES HOUSE — the tell is the 
     var d = Deer.spawn(mathx.zero3, 0, 1.0, 0.30);
     d.pose();
     const atRest = rl.math.vector3Transform(mathx.zero3, d.xf[BLOOM]);
+    const bud = d.xf;
     d.stageGather(1.0);
     const atSpit = rl.math.vector3Transform(mathx.zero3, d.xf[BLOOM]);
+    for (PETALS) |q| {
+        const tip = spineAt(PETAL_LEN * q.len, 1);
+        const closed = foe.markOn(bud[q.bone], tip);
+        const open = foe.markOn(d.xf[q.bone], tip);
+        const axis = mathx.normV(mathx.subV(foe.markOn(bud[BLOOM], v3(0, 0, 1)), atRest));
+        const radius = mathx.lenV(mathx.crossV(axis, mathx.subV(closed, atRest)));
+        try std.testing.expect(radius < 0.20 * W);
+        const direction = mathx.normV(mathx.subV(foe.markOn(d.xf[BLOOM], v3(0, 0, 1)), atSpit));
+        try std.testing.expect(mathx.lenV(mathx.crossV(direction, mathx.subV(open, atSpit))) > 0.44 * W);
+    }
     std.debug.print("\n  deer: the bloom stands {d:.2} m at rest and {d:.2} m at the volley on a {d:.2} m animal\n", .{ atRest.y, atSpit.y, W });
     try std.testing.expect(@abs(atSpit.y - atRest.y) < 0.12);
     try std.testing.expect(atRest.y > heromod.H);

@@ -62,8 +62,9 @@ pub fn Pose(comptime P: type) type {
                 .at => |i| return keys[i].p.chan(),
                 .into => |s| {
                     const b = keys[s.i];
+                    const blend = easeAt(b.ease, s.f);
                     var out: Chan = undefined;
-                    for (&out, keys[s.i - 1].p.chan(), b.p.chan()) |*o, va, vb| o.* = va + (vb - va) * easeAt(b.ease, s.f);
+                    for (&out, keys[s.i - 1].p.chan(), b.p.chan()) |*o, va, vb| o.* = va + (vb - va) * blend;
                     return out;
                 },
             }

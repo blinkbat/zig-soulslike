@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const anim = @import("../core/anim.zig");
 const rl = @import("raylib");
@@ -654,10 +655,8 @@ pub const Warrior = struct {
         }
         self.heroHit = null;
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.leapt = false;
         self.parried = false;
         self.deflect.tick(dt);
@@ -1495,7 +1494,7 @@ pub const Warrior = struct {
 
         const legsTaken = dead or kn > 0.001 or self.leaping();
         if (!legsTaken) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, runB, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, runB, self.fwdB, self.latB, solePatches);
         }
         self.poseUpper(&wx, dk, stun, kn, dead, prot);
         heromod.deflectUpper(&wx, self.deflect.spring.v, self.facing, false);
@@ -1559,7 +1558,7 @@ pub const Warrior = struct {
         setLocal(wx, SKULL, rest, mul3(
             rx(self.headPitch * 0.6 + 20.0 * dk - (32.0 * stun + 24.0 * brk) * (1.0 - kn) + KNEEL_HEAD * kn * 0.6),
             ry(self.headYaw - self.twist * 0.3),
-            rz(wonk + 14.0 * dk - 1.2 * heromod.armSwing(self.phase - 0.08) * gait),
+            rz(wonk + (if (self.role == .shieldman) @as(f32, -4.5) else 3.2) * art.glance(self.elapsed * 0.53, self.seed) * (1 - dk) + 14.0 * dk - 1.2 * heromod.armSwing(self.phase - 0.08) * gait),
         ));
 
         if (dead) {
@@ -1787,7 +1786,7 @@ pub const Muster = struct {
 
 
 fn maceMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(5507);
     const fy = FIST_Y;
     const fz = FIST_Z;
@@ -1824,13 +1823,17 @@ fn maceMesh() rl.Mesh {
 }
 
 fn greatswordMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(6611);
     const fy = FIST_Y;
     const fz = FIST_Z;
     const guardY = fy + GS_GUARD;
 
 
+    b.setMat(.cloth);
+    for ([_]f32{ -1, 1 }) |side| {
+        art.plume(&b, v3(0, guardY, fz), v3(side * 0.064 * H, guardY - 0.018 * H, fz), v3(side * 0.124 * H, guardY + 0.073 * H, fz), v3(0, 0.019 * H, 0), IRON_DK, RUST);
+    }
     b.setMat(.wood);
     b.addCylinder(v3(0, fy - 0.155 * H, fz), v3(0, guardY, fz), 0.0125 * H, 0.0115 * H, 7, HAFT);
     b.setMat(.leather);
@@ -1924,7 +1927,7 @@ fn kiteHalf(t: f32) f32 {
 }
 
 fn shieldMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(7703);
     b.setMat(.wood);
     var i: usize = 0;
@@ -1973,6 +1976,13 @@ fn shieldMesh() rl.Mesh {
         }
     }
     b.addCapsule(v3(-SH_HALF * 0.94, SH_TOP - 0.004 * H, 0.004 * H), v3(SH_HALF * 0.94, SH_TOP - 0.004 * H, 0.004 * H), 0.0078 * H, 0.0072 * H, 7, IRON);
+    for ([_]f32{ -1, 1 }) |side| {
+        for (0..4) |rib| {
+            const y = 0.045 + 0.032 * @as(f32, @floatFromInt(rib));
+            b.addCapsule(v3(side * 0.014 * H, y * H, 0.031 * H), v3(side * (0.095 - y * 0.26) * H, (y + 0.037) * H, 0.027 * H), 0.008 * H, 0.004 * H, 7, if (rib == 1) RUST else HAFT_LT);
+        }
+    }
+    b.addCapsule(v3(0, 0.012 * H, 0.028 * H), v3(0, 0.168 * H, 0.027 * H), 0.011 * H, 0.005 * H, 8, IRON_LT);
     b.addCapsule(v3(0, 0.012 * H, 0.020 * H), v3(0, 0.012 * H, 0.034 * H), 0.030 * H, 0.020 * H, 9, IRON_LT);
     b.addBox(v3(0, 0.012 * H, 0.026 * H), v3(SH_HALF * 0.82, 0, 0), v3(0, 0.0105 * H, 0), v3(0, 0, 0.005 * H), IRON_DK);
     b.setMat(.cloth);

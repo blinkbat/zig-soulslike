@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -57,12 +58,12 @@ const solePatches = [_]heromod.SolePatch{
 };
 
 // screen ∝ albedo^(1/2.2) puts it well above its albedo: crust 34 -> screen ~112, seam 226 clips toward white, which is the point.
-const CRUST = rgba(34, 30, 28, 255);
+const CRUST = rgba(21, 18, 19, 255);
 const CRUST_LT = rgba(52, 46, 42, 255);
 const CHAR = rgba(16, 14, 13, 255);
 const ASH_DUST = rgba(118, 110, 102, 190);
-const SEAM = rgba(226, 96, 28, 255);
-const SEAM_DK = rgba(148, 50, 14, 255);
+const SEAM = rgba(216, 58, 8, 121);
+const SEAM_DK = rgba(98, 19, 4, 202);
 const EYE = rgba(255, 172, 72, 255);
 
 pub var AGGRO_R: f32 = 14.0;
@@ -286,10 +287,8 @@ pub const Cinder = struct {
         self.deflect.tick(dt);
         self.dropAt = null;
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -491,7 +490,7 @@ pub const Cinder = struct {
             .lift = sink,
         }, facingDeg, self.pos);
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
             heromod.deadLegs(&wx, self.rest, dk);
         }
@@ -511,7 +510,7 @@ pub const Cinder = struct {
         setLocal(wx, SPINE, rest, mul3(rx(waist * 0.42 + nod), ry(-0.32 * prot + 6.0 * self.motion.body), rz(wonk * 0.5 - 0.3 * lumber)));
         setLocal(wx, CHEST, rest, mul3(rx(waist * 0.58 + nod * 0.6 + 1.0 * bellows), ry(-0.48 * prot + 8.0 * self.motion.body), rz(-wonk * 0.3 - 0.2 * lumber)));
         setLocal(wx, NECK, rest, rx(-10.0 * rake + 7.0 * dk - 5.0 * stun));
-        setLocal(wx, SKULL, rest, mul3(rx(-18.0 * rake + 14.0 * dk - 22.0 * stun + 2.5 * bellows), ry(-0.4 * prot), rz(wonk)));
+        setLocal(wx, SKULL, rest, mul3(rx(-18.0 * rake + 14.0 * dk - 22.0 * stun + 2.5 * bellows), ry(-0.4 * prot + 7 * art.glance(self.elapsed * 0.78, self.seed) * (1 - dk)), rz(wonk + 2 * bellows)));
 
         const armStun = -44.0 * stun;
         const swing = -12.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -731,7 +730,7 @@ fn seamStripe(b: *Builder, from: rl.Vector3, to: rl.Vector3, w: f32, col: rl.Col
 }
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, 0, 0), v3(0.088 * H, 0.070 * H, 0.076 * H), 9, 6, CRUST);
     b.addBlob(v3(0, -0.030 * H, 0.006 * H), v3(0.078 * H, 0.040 * H, 0.068 * H), 8, 5, CHAR);
@@ -741,7 +740,7 @@ fn pelvisMesh() rl.Mesh {
 }
 
 fn lumbarMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, -0.035 * H, 0), v3(0, 0.078 * H, 0), 0.070 * H, 0.082 * H, 9, CRUST);
     b.addBlob(v3(0, 0.030 * H, -0.020 * H), v3(0.058 * H, 0.046 * H, 0.040 * H), 7, 5, CHAR);
@@ -751,13 +750,24 @@ fn lumbarMesh() rl.Mesh {
 }
 
 fn chestMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x0C1D);
     b.setMat(.skin);
     inline for (.{ -1.0, 1.0 }) |side| {
         b.addCapsule(v3(side * 0.042 * H, 0.058 * H, 0), v3(side * SHOULDER_HALF * H, 0.058 * H, 0), 0.042 * H, 0.034 * H, 12, CRUST);
     }
-    b.addBlob(v3(0, 0.040 * H, 0), v3(0.108 * H, 0.086 * H, 0.088 * H), 10, 7, CRUST);
+    art.mottled(&b, v3(0, 0.040 * H, 0), v3(0.108 * H, 0.086 * H, 0.088 * H), 12, 18, CHAR, CRUST_LT, 9);
+    for ([_]f32{ -1, 1 }) |s| {
+        for (0..4) |j| {
+            const u = @as(f32, @floatFromInt(j));
+            const y = (0.077 - 0.021 * u) * H;
+            const z = (0.081 - 0.002 * (u - 2) * (u - 2)) * H;
+            const joint = v3(s * 0.055 * H, y + 0.010 * H, z);
+            seamStripe(&b, v3(s * 0.018 * H, y, z + 0.007 * H), joint, 0.004 * H, SEAM);
+            seamStripe(&b, joint, v3(s * 0.094 * H, y - 0.009 * H, z * 0.58), 0.003 * H, SEAM_DK);
+            b.addCapsule(v3(s * 0.031 * H, y - 0.013 * H, z), v3(s * 0.093 * H, y - 0.004 * H, z * 0.59), 0.010 * H, 0.013 * H, 7, CHAR);
+        }
+    }
     b.addBlob(v3(0, -0.006 * H, 0.010 * H), v3(0.096 * H, 0.054 * H, 0.080 * H), 9, 6, CRUST_LT);
     b.addBlob(v3(0, 0.086 * H, -0.008 * H), v3(0.092 * H, 0.036 * H, 0.080 * H), 8, 6, CHAR);
     b.setMat(.plain);
@@ -774,14 +784,14 @@ fn chestMesh() rl.Mesh {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(0, 0.048 * H, -0.004 * H), 0.026 * H, 0.028 * H, 7, CHAR);
     return b.toMesh();
 }
 
 fn skullMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, 0.020 * H, 0.002 * H), v3(0.048 * H, 0.052 * H, 0.052 * H), 9, 7, CRUST);
     b.addBlob(v3(0, -0.010 * H, 0.020 * H), v3(0.034 * H, 0.026 * H, 0.034 * H), 7, 5, CHAR);
@@ -793,7 +803,7 @@ fn skullMesh() rl.Mesh {
 }
 
 fn thighMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.skin);
     const len = heromod.SEG_THIGH * H;
@@ -806,9 +816,10 @@ fn thighMesh(seed: u64) rl.Mesh {
 }
 
 fn shinMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     const len = heromod.SEG_SHANK * H;
+    art.mottled(&b, v3(0, -len * 0.38, -0.012 * H), v3(0.032 * H, len * 0.39, 0.035 * H), 7, 11, CHAR, CRUST_LT, 5);
     b.addCapsule(v3(0, 0, 0), v3(0, -len, 0.004 * H), 0.030 * H, 0.020 * H, 8, CRUST);
     b.addBlob(v3(0, 0.002 * H, 0), v3(0.034 * H, 0.032 * H, 0.034 * H), 6, 5, CRUST);
     b.addBlob(v3(0, -len * 0.27, -0.006 * H), v3(0.028 * H, 0.052 * H, 0.026 * H), 6, 5, CHAR);
@@ -816,18 +827,23 @@ fn shinMesh() rl.Mesh {
 }
 
 fn footMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
-    b.addCapsule(v3(0, 0.004 * H, -0.024 * H), v3(side * 0.006 * H, -0.006 * H, 0.086 * H), 0.028 * H, 0.020 * H, 7, CRUST);
+    b.addBlob(v3(0, 0, 0.042 * H), v3(0.034 * H, 0.032 * H, 0.082 * H), 7, 12, CHAR);
+    for ([_]f32{ -1, 0, 1 }) |toe| {
+        const x = side * toe * 0.028 * H;
+        b.addCapsule(v3(x * 0.62, -0.010 * H, 0.064 * H), v3(x, -0.019 * H, (0.131 - 0.012 * toe) * H), 0.017 * H, 0.013 * H, 8, CRUST_LT);
+    }
     b.setMat(.plain);
     b.addBlob(v3(side * 0.004 * H, -0.014 * H, 0.030 * H), v3(0.020 * H, 0.006 * H, 0.052 * H), 6, 4, SEAM);
     return b.toMesh();
 }
 
 fn upperArmMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     const len = heromod.SEG_UPARM * H;
+    art.mottled(&b, v3(0, -len * 0.38, 0.008 * H), v3(0.031 * H, len * 0.39, 0.034 * H), 7, 11, CHAR, CRUST_LT, 5);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.010 * H, -len, 0), 0.028 * H, 0.022 * H, 7, CRUST);
     b.addBlob(v3(0, 0.002 * H, 0), v3(0.033 * H, 0.032 * H, 0.032 * H), 6, 5, CRUST_LT);
     b.setMat(.plain);
@@ -836,9 +852,10 @@ fn upperArmMesh(side: f32) rl.Mesh {
 }
 
 fn forearmMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     const len = heromod.SEG_FOREARM * H;
+    art.mottled(&b, v3(0, -len * 0.38, -0.005 * H), v3(0.025 * H, len * 0.39, 0.027 * H), 7, 11, CHAR, CRUST_LT, 5);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.008 * H, -len, 0), 0.023 * H, 0.016 * H, 7, CRUST);
     b.addBlob(v3(0, 0.002 * H, 0), v3(0.026 * H, 0.025 * H, 0.026 * H), 6, 5, CRUST);
     b.setMat(.plain);
@@ -847,7 +864,7 @@ fn forearmMesh(side: f32) rl.Mesh {
 }
 
 fn clawMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, -0.014 * H, 0.004 * H), v3(0.020 * H, 0.022 * H, 0.018 * H), 6, 5, CHAR);
     b.setMat(.plain);

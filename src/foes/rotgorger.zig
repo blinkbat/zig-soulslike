@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -286,10 +287,8 @@ pub const Gorger = struct {
         self.ate = null;
         self.fed = false;
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -527,7 +526,7 @@ pub const Gorger = struct {
         heromod.setJoint(&wx, &self.rest, TAIL0, ROOT, mul(ry(wag), rx(-8.0 + 18.0 * dk)));
         heromod.setJoint(&wx, &self.rest, TAIL1, TAIL0, mul(ry(wag * 0.8), rx(6.0)));
         heromod.setJoint(&wx, &self.rest, TAIL2, TAIL1, mul(ry(wag * 0.6), rx(8.0)));
-        heromod.setJoint(&wx, &self.rest, EARL, HEAD, rz(-14.0 - 10.0 * react));
+        heromod.setJoint(&wx, &self.rest, EARL, HEAD, rz(-14.0 - 10.0 * react + 18 * art.glance(self.elapsed * 1.63, self.seed) * (1 - dk)));
         heromod.setJoint(&wx, &self.rest, EARR, HEAD, rz(14.0 + 10.0 * react));
 
         wolf.legs(&wx, &self.rest, W, ph, g, stride, m * (1.0 - dk), crouch, dk * 0.6);
@@ -680,9 +679,9 @@ fn buildBones() [N]rl.Mesh {
     mesh[NECK] = neckMesh();
     mesh[HEAD] = headMesh();
     mesh[JAW] = jawMesh();
-    mesh[TAIL0] = tailMesh(0.16, 0.055);
-    mesh[TAIL1] = tailMesh(0.14, 0.040);
-    mesh[TAIL2] = tailMesh(0.12, 0.026);
+    mesh[TAIL0] = tailMesh(mathx.subV(restPose()[TAIL1], restPose()[TAIL0]), 0.055);
+    mesh[TAIL1] = tailMesh(mathx.subV(restPose()[TAIL2], restPose()[TAIL1]), 0.040);
+    mesh[TAIL2] = tailMesh(v3(0, -0.058 * W, -0.13 * W), 0.026);
     mesh[EARL] = earMesh(1.0);
     mesh[EARR] = earMesh(-1.0);
     inline for (.{ wolf.SHL, wolf.SHR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = upperLegMesh(s, segLen(b), 0.052);
@@ -697,7 +696,7 @@ fn buildBones() [N]rl.Mesh {
 }
 
 fn hipMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, 0.010 * W, 0), v3(0.150 * W, 0.135 * W, 0.210 * W), 10, 7, HIDE);
     b.addBlob(v3(0, -0.070 * W, 0.010 * W), v3(0.130 * W, 0.080 * W, 0.180 * W), 8, 6, BELLY);
@@ -705,7 +704,7 @@ fn hipMesh() rl.Mesh {
 }
 
 fn loinMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, 0.005 * W, 0.060 * W), v3(0.158 * W, 0.140 * W, 0.280 * W), 10, 7, HIDE);
     b.addBlob(v3(0, -0.080 * W, 0.060 * W), v3(0.140 * W, 0.076 * W, 0.240 * W), 8, 6, BELLY);
@@ -713,7 +712,7 @@ fn loinMesh() rl.Mesh {
 }
 
 fn withersMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x60A9);
     b.setMat(.skin);
     b.addBlob(v3(0, 0.005 * W, -0.050 * W), v3(0.168 * W, 0.152 * W, 0.300 * W), 10, 7, HIDE);
@@ -735,7 +734,7 @@ fn withersMesh() rl.Mesh {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(0, -0.010 * W, 0.135 * W), 0.112 * W, 0.098 * W, 9, HIDE);
     b.addBlob(v3(0, -0.055 * W, 0.070 * W), v3(0.086 * W, 0.052 * W, 0.100 * W), 7, 5, BELLY);
@@ -743,7 +742,7 @@ fn neckMesh() rl.Mesh {
 }
 
 fn headMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, 0, 0.020 * W), v3(0.106 * W, 0.078 * W, 0.115 * W), 9, 7, HIDE);
     b.addBlob(v3(0, 0.020 * W, 0.100 * W), v3(0.092 * W, 0.052 * W, 0.070 * W), 8, 6, HIDE_LT);
@@ -767,7 +766,7 @@ fn headMesh() rl.Mesh {
 }
 
 fn jawMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, -0.014 * W, 0.058 * W), v3(0.080 * W, 0.030 * W, 0.092 * W), 8, 6, HIDE_DK);
     b.setMat(.plain);
@@ -787,39 +786,46 @@ fn jawMesh() rl.Mesh {
     return b.toMesh();
 }
 
-fn tailMesh(len: f32, r: f32) rl.Mesh {
-    var b = Builder.init();
+fn tailMesh(end: rl.Vector3, r: f32) rl.Mesh {
+    var b = Builder.figure();
     b.setMat(.skin);
-    b.addCapsule(v3(0, 0, 0), v3(0, -len * 0.35 * W, -len * W), r * W, r * 0.7 * W, 7, HIDE_DK);
+    b.addCapsule(v3(0, 0, 0), end, r * W, r * 0.7 * W, 7, HIDE_DK);
     return b.toMesh();
 }
 
 fn earMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(side * 0.010 * W, 0.026 * W, -0.010 * W), v3(0.024 * W, 0.038 * W, 0.012 * W), 5, 5, HIDE_DK);
     return b.toMesh();
 }
 
 fn upperLegMesh(side: f32, len: f32, r: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.004 * W, -len * W, 0), r * W, r * 0.78 * W, 12, HIDE);
-    b.addBlob(mathx.zero3, v3(r * W, r * W, r * W), 10, 8, HIDE);
+    art.mottled(&b, v3(side * 0.012 * W, -len * W * 0.25, -0.017 * W), v3(r * W * 1.37, len * W * 0.49, r * W * 1.66), 11, 15, HIDE_DK, HIDE, 5);
+    b.addBlob(v3(0, -len * W, 0.017 * W), v3(r * W * 0.87, r * W, r * W * 0.8), 7, 11, HIDE_DK);
     return b.toMesh();
 }
 
 fn lowerLegMesh(side: f32, len: f32, r: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.002 * W, -len * W, 0), r * W, r * 0.72 * W, 7, HIDE_DK);
+    art.mottled(&b, v3(0, -len * 0.29 * W, -r * 0.38 * W), v3(1.19 * r * W, len * 0.39 * W, 1.27 * r * W), 8, 10, HIDE_DK, HIDE, 6);
     return b.toMesh();
 }
 
 fn pawMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
-    b.addBlob(v3(0, 0.014 * W, 0.020 * W), v3(0.044 * W, 0.024 * W, 0.055 * W), 7, 5, HIDE_DK);
+    b.addBlob(v3(0, 0.024 * W, 0.020 * W), v3(0.054 * W, 0.034 * W, 0.065 * W), 7, 11, HIDE_DK);
+    for ([_]f32{ -1, 0, 1 }) |d| {
+        const toe = v3(d * 0.029 * W, 0.013 * W, (0.088 - 0.012 * @abs(d)) * W);
+        b.addBlob(toe, v3(0.019 * W, 0.020 * W, 0.029 * W), 6, 8, HIDE);
+        b.addCapsule(toe, mathx.addV(toe, v3(0, -0.014 * W, 0.047 * W)), 0.012 * W, 0.003 * W, 6, HIDE_DK);
+    }
     return b.toMesh();
 }
 

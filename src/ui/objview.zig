@@ -457,7 +457,7 @@ fn charDims(w: Who) struct { top: f32, bound: f32 } {
 }
 
 /// THE BENCH RUNS THE CREATURE'S OWN `update`, NOT A KEYED REPLAY. The quarry is a DECOY at a settable range on a slow orbit — every input a decision is allowed to read (position, bearing, distance and its own clocks) — and the body is put back on the origin after each step.
-const Drive = enum { group, member, point, hit, yank };
+const Drive = enum { group, member, point, hit };
 
 pub const CHAR_DRIVE = [_]struct { field: []const u8, drive: Drive, kinds: []const wf.FoeKind }{
     .{ .field = "warren", .drive = .group, .kinds = &.{.toad} },
@@ -469,7 +469,7 @@ pub const CHAR_DRIVE = [_]struct { field: []const u8, drive: Drive, kinds: []con
     .{ .field = "muster", .drive = .group, .kinds = &.{ .shieldman, .greatsword } },
     .{ .field = "haunt", .drive = .point, .kinds = &.{ .shade, .mourner } },
     .{ .field = "swarm", .drive = .hit, .kinds = &.{.leechfly} },
-    .{ .field = "grove", .drive = .yank, .kinds = &.{.rooted} },
+    .{ .field = "grove", .drive = .group, .kinds = &.{.rooted} },
     .{ .field = "cluster", .drive = .group, .kinds = &.{.shroom} },
     .{ .field = "warrens", .drive = .group, .kinds = &.{.delver} },
     .{ .field = "rite", .drive = .group, .kinds = &.{.necromancer} },
@@ -477,7 +477,7 @@ pub const CHAR_DRIVE = [_]struct { field: []const u8, drive: Drive, kinds: []con
     .{ .field = "herd", .drive = .group, .kinds = &.{.fungal_deer} },
     .{ .field = "ring", .drive = .group, .kinds = &.{.mushroom_mage} },
     .{ .field = "host", .drive = .group, .kinds = &.{.spore_golem} },
-    .{ .field = "marsh", .drive = .yank, .kinds = &.{.fen_lurker} },
+    .{ .field = "marsh", .drive = .group, .kinds = &.{.fen_lurker} },
     .{ .field = "clatter", .drive = .group, .kinds = &.{.bone_skitterer} },
     .{ .field = "crypt", .drive = .group, .kinds = &.{.ancient_priest} },
     .{ .field = "belfry", .drive = .group, .kinds = &.{.tolling_hollow} },
@@ -538,7 +538,6 @@ const BENCH_ORBIT: f32 = 0.22; // radians a second the decoy walks round him
 const Decoy = struct {};
 fn decoyPoint(_: Decoy, _: rl.Vector3) void {}
 fn decoyHit(_: Decoy, _: combat.Hit) void {}
-fn decoyYank(_: Decoy, _: rl.Vector3, _: f32) void {}
 
 pub fn quarryAt(dist: f32, spin: f32) rl.Vector3 {
     return v3(mathx.sinf(spin) * dist, 0, mathx.cosf(spin) * dist);
@@ -555,7 +554,6 @@ fn stepChar(cs: *CharSet, k: wf.FoeKind, dt: f32, quarry: rl.Vector3) void {
                 .member => _ = gr.live()[0].update(dt, quarry, BENCH_BOUNDS, .{}),
                 .point => _ = gr.update(dt, quarry, BENCH_BOUNDS, .{}, Decoy{}, decoyPoint),
                 .hit => _ = gr.update(dt, quarry, BENCH_BOUNDS, .{}, Decoy{}, decoyHit),
-                .yank => _ = gr.update(dt, quarry, BENCH_BOUNDS, .{}, Decoy{}, decoyYank),
             }
             // XZ only: `pos.y` is the GROUND under a body, and a flyer's whole height is measured off it.
             gr.live()[0].pos.x = 0;
@@ -1715,7 +1713,7 @@ test "EVERY CREATURE ON THE BENCH CAN BE PLAYED, and the decoy is the only thing
     inline for (CHAR_DRIVE) |row| {
         kinds += row.kinds.len;
         if (row.drive == .member) member += 1;
-        if (row.drive == .point or row.drive == .hit or row.drive == .yank) withSpawn += 1;
+        if (row.drive == .point or row.drive == .hit) withSpawn += 1;
     }
     try std.testing.expectEqual(CHAR_KINDS.len, kinds);
 

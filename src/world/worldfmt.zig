@@ -1045,12 +1045,13 @@ pub fn readTalk(m: *const Map, dlg: u16) ?Talk {
     if (d.nnodes != 1) return null;
     const nd = &m.nodes[d.node0];
     if (nd.nact != 0) return null;
+    if (nd.text.len > TALK_SAY_CAP or nd.who.len > TALK_LABEL_CAP) return null;
     if (nd.nchoices == 0 and nd.next != NO_NODE) return null;
     var t = Talk{};
     t.setLine(m.spanText(nd.text));
     t.setSpeaker(m.spanText(nd.who));
     for (nd.choiceSlice()) |*c| {
-        if (c.gate >= 0 or c.nact > 1) return null;
+        if (c.gate >= 0 or c.nact > 1 or c.label.len > TALK_LABEL_CAP) return null;
         const acts = m.dactRun(c.act0, c.nact);
         var does: Does = if (c.next == NO_NODE) .leave else if (c.next == d.node0) .again else return null;
         if (acts.len == 1) {
@@ -1260,17 +1261,17 @@ pub fn dialogUsers(m: *const Map, dlg: u16) usize {
     }
     for (m.trigs[0..m.ntrigs]) |*t| {
         for (t.conds[0..t.nconds]) |*c| {
-            if (c.kind == .talked and c.slot == dlg) n += 1;
+            if (c.kind == .talked and c.ref.len != 0 and c.slot == dlg) n += 1;
         }
         for (t.acts[0..t.nacts]) |*a| {
-            if (a.kind == .dialog and a.slot == dlg) n += 1;
+            if (a.kind == .dialog and a.ref.len != 0 and a.slot == dlg) n += 1;
         }
     }
     for (m.gates[0..m.ngates]) |*c| {
-        if (c.kind == .talked and c.slot == dlg) n += 1;
+        if (c.kind == .talked and c.ref.len != 0 and c.slot == dlg) n += 1;
     }
     for (m.dacts[0..m.ndacts]) |*a| {
-        if (a.kind == .dialog and a.slot == dlg) n += 1;
+        if (a.kind == .dialog and a.ref.len != 0 and a.slot == dlg) n += 1;
     }
     return n;
 }
@@ -2056,13 +2057,38 @@ pub const Map = struct {
     /// scatter table once PER OP: on a map near `MAX_OPS` a brush that clears 200 of them is 8 M `Op` copies and
     /// 200 full walks, every frame the stroke is held. Order is kept, so a later op still draws over an earlier one.
     pub fn removeInDisc(self: *Map, px: f32, pz: f32, radius: f32) usize {
-        const r2 = radius * radius;
+        const Disc = struct {
+            x: f32,
+            z: f32,
+            r2: f32,
+
+            fn drops(d: @This(), _: usize, o: *const Op) bool {
+                const dx = o.x - d.x;
+                const dz = o.z - d.z;
+                return dx * dx + dz * dz <= d.r2;
+            }
+        };
+        return self.removeWhere(Disc{ .x = px, .z = pz, .r2 = radius * radius }, Disc.drops);
+    }
+
+    pub fn removeMarked(self: *Map, indices: []const usize) usize {
+        const Marks = std.StaticBitSet(MAX_OPS);
+        var marked = Marks.initEmpty();
+        for (indices) |i| {
+            if (i < self.nops) marked.set(i);
+        }
+        return self.removeWhere(&marked, struct {
+            fn drops(bits: *const Marks, i: usize, _: *const Op) bool {
+                return bits.isSet(i);
+            }
+        }.drops);
+    }
+
+    fn removeWhere(self: *Map, ctx: anytype, comptime drops: anytype) usize {
         var kept: usize = 0;
-        for (self.ops[0..self.nops]) |o| {
-            const dx = o.x - px;
-            const dz = o.z - pz;
-            if (dx * dx + dz * dz <= r2) continue;
-            self.ops[kept] = o;
+        for (self.ops[0..self.nops], 0..) |*o, i| {
+            if (drops(ctx, i, o)) continue;
+            if (kept != i) self.ops[kept] = o.*;
             kept += 1;
         }
         const gone = self.nops - kept;
@@ -2672,8 +2698,7 @@ pub fn write(m: *const Map, w: anytype) !void {
         try w.print("\nschedule: {s} enabled={d}\n", .{ s.label(), @intFromBool(s.enabled) });
         for (s.slots[0..s.nslots]) |*slot| {
             try w.print("  shift: {d:.2} {d:.2} {s} passive={d}", .{ slot.start, slot.end, @tagName(slot.order), @intFromBool(slot.passive) });
-            for (slot.route()) |q| try w.print(" wp={d:.2},{d:.2}", .{ q.x, q.z });
-            try w.writeAll("\n");
+            try writeRouteTail(w, slot.route());
         }
     }
     if (m.nfoes > 0) try w.writeAll("\n");
@@ -2683,11 +2708,15 @@ pub fn write(m: *const Map, w: anytype) !void {
         if (idText(&f.schedule).len > 0) try w.print(" schedule={s}", .{idText(&f.schedule)});
         if (f.when != .derived) try w.print(" when={s}", .{@tagName(f.when)});
         if (f.under) try w.writeAll(" under=1");
-        for (f.route()) |q| try w.print(" wp={d:.2},{d:.2}", .{ q.x, q.z });
-        try w.print("\n", .{});
+        try writeRouteTail(w, f.route());
     }
 
     try writeScript(m, w);
+}
+
+fn writeRouteTail(w: anytype, route: []const Wp) !void {
+    for (route) |q| try w.print(" wp={d:.2},{d:.2}", .{ q.x, q.z });
+    try w.writeAll("\n");
 }
 
 fn writeScript(m: *const Map, w: anytype) !void {
@@ -2788,10 +2817,10 @@ fn writeCond(m: *const Map, w: anytype, c: *const Cond) !void {
 }
 
 /// Nothing picked, or no words: the loader would refuse the line.
-fn writable(m: *const Map, a: *const Act) bool {
+pub fn writable(m: *const Map, a: *const Act) bool {
     return switch (a.kind) {
         .dialog => resolves(m, a.ref),
-        .text => a.line.len > 0,
+        .text => trim(m.spanText(a.line)).len > 0,
         else => true,
     };
 }
@@ -3094,13 +3123,7 @@ pub fn parse(text: []const u8, m: *Map, lineOut: *usize) !void {
                 } else if (std.mem.eql(u8, key, "under")) {
                     f.under = try parseVal(bool, val);
                 } else if (std.mem.eql(u8, key, "wp")) {
-                    if (f.nwp >= MAX_WP) return ParseError.TooManyWaypoints;
-                    const comma = std.mem.indexOfScalar(u8, val, ',') orelse return ParseError.MissingField;
-                    f.wp[f.nwp] = .{
-                        .x = try finiteFloat(f32, val[0..comma]),
-                        .z = try finiteFloat(f32, val[comma + 1 ..]),
-                    };
-                    f.nwp += 1;
+                    try readWaypoint(&f, val);
                 } else return ParseError.UnknownKey;
             }
             m.foes[m.nfoes] = f;
@@ -3281,6 +3304,16 @@ fn readGrid(comptime T: type, it: *std.mem.TokenIterator(u8, .any), cells: []T, 
     return cur;
 }
 
+fn readWaypoint(owner: anytype, val: []const u8) !void {
+    if (owner.nwp >= owner.wp.len) return ParseError.TooManyWaypoints;
+    const comma = std.mem.indexOfScalar(u8, val, ',') orelse return ParseError.MissingField;
+    owner.wp[owner.nwp] = .{
+        .x = try finiteFloat(f32, val[0..comma]),
+        .z = try finiteFloat(f32, val[comma + 1 ..]),
+    };
+    owner.nwp += 1;
+}
+
 const Toks = std.mem.TokenIterator(u8, .any);
 
 fn parseScript(m: *Map, rec: []const u8, rest: []const u8, it: *Toks, cur: *Cursor) !bool {
@@ -3316,10 +3349,7 @@ fn parseScript(m: *Map, rec: []const u8, rest: []const u8, it: *Toks, cur: *Curs
             if (std.mem.eql(u8, key, "passive")) {
                 slot.passive = try parseVal(bool, val);
             } else if (std.mem.eql(u8, key, "wp")) {
-                if (slot.nwp >= MAX_WP) return ParseError.TooManyWaypoints;
-                const comma = std.mem.indexOfScalar(u8, val, ',') orelse return ParseError.MissingField;
-                slot.wp[slot.nwp] = .{ .x = try finiteFloat(f32, val[0..comma]), .z = try finiteFloat(f32, val[comma + 1 ..]) };
-                slot.nwp += 1;
+                try readWaypoint(&slot, val);
             } else return ParseError.UnknownKey;
         }
         s.slots[s.nslots] = slot;
@@ -3781,6 +3811,7 @@ fn parseOp(kind: OpKind, it: *std.mem.TokenIterator(u8, .any)) !ParsedOp {
                 const key = tok[0..eq];
                 const val = tok[eq + 1 ..];
                 if (std.mem.eql(u8, key, "mix")) {
+                    if (k == .at) return ParseError.UnknownKey;
                     s.nmix = try parseMix(val, &s.mix);
                     continue;
                 }
@@ -4169,6 +4200,7 @@ fn isPositional(comptime k: OpKind, comptime name: []const u8) bool {
 
 fn canTail(comptime k: OpKind, comptime name: []const u8) bool {
     @setEvalBranchQuota(20000);
+    if (k == .at and @hasField(Scatter, name)) return false;
     // The array-plus-count pairs are written by hand as their own `key=` tail (see writeOp), so the generic field walk must not also try to emit them — an `[8]item.Kind` has no `writeTail` form. `scat` is an index into `Map.scats` and means nothing outside the loaded map.
     const never = [_][]const u8{ "op", "scat", "mix", "nmix", "loot", "nloot", "boss", "nboss" };
     for (never) |n| {
@@ -4259,6 +4291,33 @@ pub const TEST_HEAD =
 /// The `half:` row for a test map that needs a real lattice rather than `DEFAULT_HALF` — one number, however many maps declare it.
 pub const TEST_HALF_ROW = "half: 107.4\n";
 const SCRIPT_HEAD = TEST_HEAD;
+
+pub fn ensureBench(path: []const u8, m: *const Map) !void {
+    std.fs.cwd().access(path, .{}) catch |err| {
+        if (err != error.FileNotFound) return err;
+        try save(path, m);
+    };
+}
+
+pub fn roundTripBench(path: []const u8, m: *const Map) !*Map {
+    try ensureBench(path, m);
+    var buf = std.io.fixedBufferStream(&textBuf);
+    try write(m, buf.writer());
+    const alloc = std.testing.allocator;
+    const back = try testMap(alloc, buf.getWritten());
+    errdefer alloc.destroy(back);
+    const disk = try alloc.create(Map);
+    defer alloc.destroy(disk);
+    var line: usize = 0;
+    try load(path, disk, &line);
+    var expected = std.ArrayList(u8).init(alloc);
+    defer expected.deinit();
+    try write(back, expected.writer());
+    buf.reset();
+    try write(disk, buf.writer());
+    try std.testing.expectEqualStrings(expected.items, buf.getWritten());
+    return back;
+}
 
 pub fn testMap(alloc: std.mem.Allocator, text: []const u8) !*Map {
     const m = try alloc.create(Map);
@@ -4939,6 +4998,22 @@ test "the height field round-trips, and a FLAT map writes no height record at al
     try std.testing.expectApproxEqAbs(@as(f32, 0), back.heightAt(0, 200), 1e-6);
 }
 
+test "marked rows are removed together in original index space and keep scatter handles" {
+    const m = try testMap(std.testing.allocator, TEST_HEAD ++
+        \\disc: pillar 1 0 0 1 1 1 1 avoid=clear
+        \\at: pillar 2 0 0 1
+        \\disc: pillar 3 0 0 1 1 1 1 avoid=solid
+        \\at: pillar 4 0 0 1
+    );
+    defer std.testing.allocator.destroy(m);
+    try std.testing.expectEqual(@as(usize, 2), m.removeMarked(&.{ 3, 0, 3, MAX_OPS }));
+    try std.testing.expectEqual(@as(usize, 2), m.nops);
+    try std.testing.expectEqual(@as(f32, 2), m.ops[0].x);
+    try std.testing.expectEqual(@as(f32, 3), m.ops[1].x);
+    try std.testing.expectEqual(@as(usize, 1), m.nscats);
+    try std.testing.expect(m.scatAt(1).avoid.solid);
+}
+
 test "removeInDisc takes the whole disc in one pass, keeps the rest in order, and compacts the scatters once" {
     const m = try std.testing.allocator.create(Map);
     defer std.testing.allocator.destroy(m);
@@ -5097,6 +5172,8 @@ test "a bad key or a missing field is a load error, never a default" {
         &ln,
     ));
     try std.testing.expectError(ParseError.MissingField, parse("version: 1\nbelt: fern -1 -1 1 1\n", &m, &ln));
+    try std.testing.expectError(ParseError.UnknownKey, parse(TEST_HEAD ++ "at: pillar 0 0 0 1 mix=fern\n", &m, &ln));
+    try std.testing.expectError(ParseError.UnknownKey, parse(TEST_HEAD ++ "at: pillar 0 0 0 1 avoid=solid\n", &m, &ln));
     try std.testing.expectError(ParseError.UnknownRecord, parse("version: 1\nsplat: 1 2 3\n", &m, &ln));
     try std.testing.expectError(ParseError.BadVersion, parse("version: 99\n", &m, &ln));
 }
@@ -5371,7 +5448,8 @@ test "THE WRITER NEVER EMITS A LINE THE LOADER REFUSES — an unpicked conversat
     t.acts[1] = .{ .kind = .dialog };
     t.acts[2] = .{ .kind = .text };
     t.acts[3] = .{ .kind = .dialog, .ref = try m.addText("merchant_default") };
-    t.nacts = 4;
+    t.acts[4] = .{ .kind = .text, .line = try m.addText("   ") };
+    t.nacts = 5;
 
     var buf: [16384]u8 = undefined;
     var fbs = std.io.fixedBufferStream(&buf);
@@ -6062,6 +6140,27 @@ test "A CONVERSATION THAT NAMES ITS SPEAKER KEEPS THE NAME THROUGH THE PANEL" {
     try write(&back, fbs.writer());
     try std.testing.expect(std.mem.indexOf(u8, fbs.getWritten(), "who:") == null);
     try std.testing.expect(std.mem.indexOf(u8, fbs.getWritten(), "call: Salt-Factor") != null);
+}
+
+test "the conversation panel refuses prose it cannot preserve" {
+    const m = try testMap(std.testing.allocator, TEST_HEAD ++
+        \\dlg: first
+        \\  node: root
+        \\  say: Hello.
+        \\  ask: Leave -> end
+    );
+    defer std.testing.allocator.destroy(m);
+    const nd = &m.nodes[0];
+    nd.text = try m.addText("a" ** (TALK_SAY_CAP + 1));
+    try std.testing.expect(readTalk(m, 0) == null);
+    nd.text.len -= 1;
+    nd.who = try m.addText("b" ** (TALK_LABEL_CAP + 1));
+    try std.testing.expect(readTalk(m, 0) == null);
+    nd.who.len -= 1;
+    nd.choices[0].label = try m.addText("c" ** (TALK_LABEL_CAP + 1));
+    try std.testing.expect(readTalk(m, 0) == null);
+    nd.choices[0].label.len -= 1;
+    try std.testing.expect(readTalk(m, 0) != null);
 }
 
 test "A ONE-NODE CONVERSATION THAT POINTS AT ITSELF IS NOT ONE THE PANEL WILL TOUCH" {

@@ -84,7 +84,7 @@ push or branch unless asked.
 - **THE SCREENSHOT GOES BEFORE `endDrawing`** (`shots.snap`) — after the swap every capture is last frame. The
   harness CLOSES THE MENU first. PNGs are not byte-deterministic (wind + grain read `rl.getTime`).
 - **A TEST MAY ONLY WRITE `worlds/test_*.world`** — `wf.save` panics on any other path under `is_test`.
-- **NEVER RUN TWO TEST SUITES AT ONCE** — they share `worlds/` and the save slots; a one-off red is a race. An
+- **NEVER RUN TWO TEST SUITES AT ONCE** — they share `worlds/` and temporary save files. An
   abort (exit 3) TRUNCATES the suite, so a red at the front hides everything behind it.
 
 ## Module map
@@ -293,7 +293,7 @@ pick against strings and fingers against neck.
 - **A RANGE GATE IS MEASURED FROM THE TARGET'S HIDE, NEVER ITS CENTRE** (add `HERO_REACH`, or the quarry's
   `bodyR`) — `env.resolveActor` holds an attacker `bodyR + its own` out, so a flat centre-to-centre range is
   unsatisfiable on anything broad. **HEIGHT IS A SEPARATE QUESTION FROM REACH and needs its own test**: ask for
-  CHEST height (1.12 m), not "below his crown", which passes on a blow that only touches hair.
+  CHEST height (`foe.HERO_CHEST`), since a blow below his crown might only touch hair.
 - **MELEE REACH IS REFUSED ACROSS A DROP** (`REACH_RISE`, 2 m of GROUND between the two, both ways). Arrows and
   blasts fly their own path and are not gated.
 - **A BAND HELD AT A CONSTANT WHILE ITS HURT BOX SCALES ONLY AGREES AT ONE SCALE** (`foe.triggerBand`) — the
@@ -698,12 +698,10 @@ The refill pauses while attacking, rolling or sprinting, then waits `STAM_DELAY`
   into a felt beat.
 - **THE STANCE LAGS, THE BLOCK NEVER DOES** — `guarding` is live on the button, `guardB` a ~0.1 s visual blend.
   **Nothing mechanical may read `guardB`.** **THE MAN MOVES, THE SHIELD HOLDS**: recoil goes into the BODY.
-- **The shield is not a bone** — it rides the left wrist through `hero.shieldFit`, DERIVED from the stance angles
+- **The shield is not a bone** — it rides the equipped wrist through `hero.shieldFit`, DERIVED from the stance angles
   (their inverse), or the first retune swings it off its own arm.
 
-**Parrying — L2, the shield's own skill.** L2 is the left-hand armament's SKILL slot, routed by that hand exactly
-as L1 is, and it asks NOTHING about whether the guard is up. On the mouse the two halves of L2 part company
-(`PARRY_KEY`), because RMB is the guard's held level.
+**Parrying** uses the shield hand's secondary button and works whether the guard is up or down.
 
 - **THE WINDOW AND THE ANIMATION ARE TWO CLOCKS** — the catch is open ~0.16 s, the shove plays a quarter second
   after it shuts, and `canGuard` refuses the whole time. **That tail IS the price.** **IT IS SLOW OFF THE MARK**
@@ -869,8 +867,7 @@ be topped up while it drains** — where a BURST status (bleed) resets to nothin
   no physical), and CHAOS, the one he meets most. **WHAT HE OWNS ANSWERS THREE OF THE FOUR** — **LIGHTNING IS
   STILL 0 ON PURPOSE**, because a piece that turned what nothing deals would be honestly inert.
 - **A WARD AND A COATING NAME THEIR OWN ELEMENT** (`Use.ward`, `Use.grease`) — ONE column each and one at a time:
-  a second tonic MOVES the ward rather than opening a second column. `item` is a leaf, so `combat.elemOf` is the
-  crossing and a comptime walk pins the two enums field for field. `makeWhole` carries resistances across a fire.
+  a second tonic moves the ward. `combat.Elem` aliases `item.ElemName`. `makeWhole` carries resistances across a fire.
 
 **The character sheet** (`stats.zig`) — seven attributes; `hpFor`/`fpFor`/`staminaFor` turn Vitality/Mind/Endurance
 into the bars at ER's soft caps. **The starting sheet reproduces the tuned bars exactly**: every attribute starts
@@ -946,9 +943,7 @@ keystone that is a MECHANIC.**
 
 ## Armaments
 
-**R1/R2 (and L1/L2) BELONG TO THE ARM, NOT THE WEAPON.** Attack buttons are read as buttons and routed by which
-armament is in that hand: L1 is the left hand's ACTION (block / cast), L2 its SKILL (aim / parry). Swaps: D-pad
-Right / Q = sword ↔ bow, Left / F = shield ↔ wand, Up / G cycles MEMORIZED sorceries in rack order. **A SELECTED
+D-pad right / Q cycles the right hand, left / F the left hand, up / G memorized sorceries in rack order. **A SELECTED
 VARIANT IS LATCHED WHERE THE COMMITTED ACTION STARTS**, the selector REFUSES while one runs, and **one place
 answers what it costs** (`combat.spellFp`) — exhaustive switches, so a new one is a compile error until it has
 said what it costs and what it does.
@@ -1551,7 +1546,7 @@ skull down. Everything from the far edge of that skull out to the 9 m it senses 
   `foe.hurtReach`'s allowance**: that 0.55 m is what a centre-to-centre RADIUS test owes his body, where a sweep is
   already tested against his capsule and may only add his radius and the shaft's own half-thickness (`tongueGrip`,
   which is both the band and the `r` the bill is handed).
-- **AND IT HAULS HIM IN** (`TONGUE_PULL`, through `game.noteYank` — the rooted's hook, not a new mechanic). Sized so
+- **AND IT HAULS HIM IN** (`TONGUE_PULL` rides the selected `foe.Blow`, like the rooted's hook). Sized so
   a hit taken at the FAR edge lands him inside the skull's band, which is the rooted's own rule and what makes the
   drag a SETUP rather than a nuisance that moves him and nothing else. The longer reach is the LIGHTER blow and it
   is the one that moves him; the whiff buys the longer punish window, and the reel does not bill — dodging five
@@ -2167,10 +2162,10 @@ without asking. **THREE SLOTS**, `save1.dat`…`save3.dat`, each with a `save<n>
 
 - **THE FILE IS TEXT IN THE MAP'S OWN GRAMMAR** (`key: value`, `version:` first). Unknown key or bad version is a
   LOAD ERROR — **a save is refused whole rather than applied in half.**
-- **A SAVE BRINGS ITS OWN WORLD** (`save.mapOf`, `game.swapMap`) — `loadGame` opens the file's `map:` BEFORE
+- **A SAVE BRINGS ITS OWN WORLD** (`save.snapshot`, `game.swapMap`) — `loadGame` opens the snapshot's `map:` BEFORE
   `beginGame`, which plants the hero and rehomes every foe off `g.map`, and the shelf lists all three slots
   whatever world each was written in. `game.saveMap` is `g.mapAt`, the map actually standing, not `startMap()`;
-  `readFrom` still refuses a file whose `map:` differs from it, and THAT is the tripwire for a world swapped
+  `save.restore` refuses a snapshot whose `map:` differs from it, and THAT is the tripwire for a world swapped
   without `swapMap`. A `map:` off disk is untrusted — `worldfmt.namesAMap` holds it to a file in `worlds/`.
 - **A SLOT IS WRITTEN BESIDE ITSELF AND RENAMED OVER IT** (`worldfmt.save`'s rule, and this is the other file the
   game writes): `createFile` truncates first, so a render that failed part-way took the save it was replacing.
@@ -2230,8 +2225,8 @@ Keyboard+mouse or gamepad; the pad follows **Elden Ring's default layout** (ER i
 - **INTERACT IS Y, EVERYWHERE** — `INTERACT_PAD`/`INTERACT_KEY`, and the keyboard mirrors the pad letter for
   letter so no crib ever has to name a key. It is the one face button ER leaves free: A is the jump, B the roll,
   X the quick item. The dialog panel takes it on top of the menu Confirm.
-- **Guard or CAST:** hold L1/LB or RMB — the button belongs to the HAND, not the shield. **Aim or PARRY:** L2 is
-  that same hand's SKILL slot, a raised bow aiming on the HELD level and boards parrying on the PRESSED edge.
+- **Buttons belong to the hand** (`game.handActs`). Hold primary to guard, press primary to cast, press secondary
+  to parry. A bow claims both hands and aims while either left-hand button is held (`game.skillActs`).
 - **Cross/A = JUMP** (keyboard `V`). Not a clash with the menu Confirm: every screen that takes Confirm holds
   the world still. `hud.BTN_JUMP` is named apart from `BTN_CONFIRM` because a rebind of one is not a rebind of
   the other.

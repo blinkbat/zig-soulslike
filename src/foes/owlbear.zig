@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -409,10 +410,8 @@ pub const Owlbear = struct {
         self.justDied = false;
         self.justWoke = false;
         self.threw = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -747,7 +746,7 @@ pub const Owlbear = struct {
             .lift = sink + self.hop,
         }, facingDeg, self.pos);
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y + self.hop, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y + self.hop, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
             heromod.deadLegs(&wx, self.rest, dk);
         }
@@ -765,7 +764,7 @@ pub const Owlbear = struct {
         setLocal(wx, SPINE, rest, mul3(rx(waist * 0.38), ry(-0.25 * prot), rz(sway * 0.5)));
         setLocal(wx, CHEST, rest, mul3(rx(waist * 0.62), ry(-0.4 * prot), rz(sway * 0.4)));
         setLocal(wx, NECK, rest, rx(-waist * 0.42 - 8.0 * stroke + 6.0 * dk - 6.0 * stun + 16.0 * settle));
-        setLocal(wx, CROWN, rest, mul3(rx(-waist * 0.30 - 10.0 * stroke + 12.0 * dk - 18.0 * stun + 8.0 * settle), ry(-0.3 * prot), rz(sway)));
+        setLocal(wx, CROWN, rest, mul3(rx(-waist * 0.30 - 10.0 * stroke + 12.0 * dk - 18.0 * stun + 8.0 * settle), ry(-0.3 * prot + 19 * art.glance(self.elapsed * 0.79, self.seed) * self.woke() * (1 - dk)), rz(sway)));
 
         const armStun = -30.0 * stun;
         const swing = -9.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -983,13 +982,13 @@ fn buildBones() [N]rl.Mesh {
     mesh[SHR] = wingMesh(-1.0, &rng);
     mesh[ELR] = foreMesh(-1.0, &rng);
     mesh[WRR] = clawMesh(-1.0, &rng);
-    var empty = Builder.init();
+    var empty = Builder.figure();
     mesh[HELD] = empty.toMesh();
     return mesh;
 }
 
 fn blockMesh(rx0: f32, rz0: f32, ry0: f32, rng: *mathx.Rng) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.stone);
     b.addBlob(v3(0, 0, 0), v3(rx0 * H, ry0 * H, rz0 * H), 4, 6, STONE);
     b.addBlob(v3(0, ry0 * H * 0.42, 0), v3(rx0 * H * 0.86, ry0 * H * 0.44, rz0 * H * 0.88), 4, 6, STONE_LT);
@@ -998,7 +997,7 @@ fn blockMesh(rx0: f32, rz0: f32, ry0: f32, rng: *mathx.Rng) rl.Mesh {
 }
 
 fn chestMesh(rng: *mathx.Rng) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.stone);
     inline for (.{ -1.0, 1.0 }) |side| {
         b.addCapsule(v3(side * 0.11 * H, 0.058 * H, 0), v3(side * SHOULDER_HALF * H, 0.058 * H, 0), 0.076 * H, 0.064 * H, 10, STONE);
@@ -1026,7 +1025,7 @@ fn chestMesh(rng: *mathx.Rng) rl.Mesh {
 }
 
 fn skullMesh(rng: *mathx.Rng) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.stone);
     b.addBlob(v3(0, 0.014 * H, 0.006 * H), v3(0.122 * H, 0.118 * H, 0.106 * H), 6, 9, STONE);
     b.addBlob(v3(0, 0.006 * H, 0.070 * H), v3(0.110 * H, 0.108 * H, 0.032 * H), 5, 10, STONE_LT);
@@ -1042,7 +1041,14 @@ fn skullMesh(rng: *mathx.Rng) rl.Mesh {
         );
     }
     for ([_]f32{ 1.0, -1.0 }) |side| {
-        b.addBlob(v3(side * 0.062 * H, 0.030 * H, 0.082 * H), v3(0.040 * H, 0.040 * H, 0.020 * H), 5, 8, SOCKET);
+        for (0..6) |j| {
+            const u = @as(f32, @floatFromInt(j)) / 5;
+            const root = v3(side * 0.061 * H, (0.083 - 0.116 * u) * H, 0.063 * H);
+            const end = v3(side * (0.147 - 0.041 * u) * H, (0.121 - 0.226 * u) * H, 0.014 * H);
+            art.plume(&b, root, v3(side * 0.113 * H, root.y, 0.082 * H), end, v3(0, 0.026 * H, 0.009 * H), STONE_LT, GRANITE);
+        }
+        b.addCapsule(v3(side * 0.009 * H, 0.048 * H, 0.108 * H), v3(side * 0.092 * H, 0.084 * H, 0.081 * H), 0.012 * H, 0.022 * H, 9, GRANITE);
+        b.addBlob(v3(side * 0.062 * H, 0.030 * H, 0.088 * H), v3(0.040 * H, 0.040 * H, 0.020 * H), 5, 8, SOCKET);
     }
     for ([_]f32{ 1.0, -1.0 }, [_]f32{ 1.0, 0.88 }) |side, share| {
         const tip = v3(side * 0.086 * H, (0.108 + 0.070 * share) * H, -0.020 * H);
@@ -1058,7 +1064,7 @@ fn skullMesh(rng: *mathx.Rng) rl.Mesh {
 }
 
 fn limbMesh(r0: f32, r1: f32, len: f32, rng: *mathx.Rng) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.stone);
     const l = @abs(len);
     b.addCapsule(v3(0, 0, 0), v3(0, -l, 0), r0 * H, r1 * H, 7, STONE);
@@ -1069,7 +1075,7 @@ fn limbMesh(r0: f32, r1: f32, len: f32, rng: *mathx.Rng) rl.Mesh {
 }
 
 fn talonMesh(rng: *mathx.Rng) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.stone);
     b.addBlob(v3(0, -0.014 * H, 0.026 * H), v3(0.062 * H, 0.030 * H, 0.070 * H), 4, 8, STONE);
     for ([_]f32{ -1.0, 0.0, 1.0 }) |lat| {
@@ -1085,7 +1091,7 @@ fn talonMesh(rng: *mathx.Rng) rl.Mesh {
 }
 
 fn wingMesh(side: f32, rng: *mathx.Rng) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.stone);
     const len = REST[ELL].y - REST[SHL].y;
     const l = @abs(len);
@@ -1106,7 +1112,7 @@ fn wingMesh(side: f32, rng: *mathx.Rng) rl.Mesh {
 }
 
 fn foreMesh(side: f32, rng: *mathx.Rng) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.stone);
     const len = REST[WRL].y - REST[ELL].y;
     const l = @abs(len);
@@ -1125,7 +1131,7 @@ fn foreMesh(side: f32, rng: *mathx.Rng) rl.Mesh {
 }
 
 fn clawMesh(side: f32, rng: *mathx.Rng) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.stone);
     b.addBlob(v3(0, -0.036 * H, 0.010 * H), v3(0.052 * H, 0.048 * H, 0.050 * H), 5, 8, STONE);
     for ([_]f32{ -1.0, -0.34, 0.34, 1.0 }) |lat| {

@@ -60,7 +60,7 @@ fn saidLine(s: counter.Counter.Said, t: counter.Trade) [:0]const u8 {
         .forged => "Held in the fire, and folded.",
         .no_coin => "Not enough gold.",
         .no_stones => "I need smithing stone for that.",
-        .maxed => MASTERED_LINE,
+        .maxed => if (t == .shop) "You cannot carry any more." else MASTERED_LINE,
         .nothing => if (t == .shop) "You have nothing I want." else "Nothing to work on.",
     };
 }
@@ -168,7 +168,7 @@ pub fn draw(c: *const counter.Counter, h: *const heromod.Hero, bag: *const item.
                 hud.text(have, rx + 34 + hud.textW(nm, hud.BODY), ry + 8, hud.HINT, uiart.GILT_DIM);
             }
         } else if (r.arm) |a| {
-            itemart.heldArt(book.armPic(a), heromod.heldGear(a, h.worn), fi(rx + 12), fi(cyMid), ROW_ART);
+            itemart.heldArt(a, heromod.heldGear(a, h.worn), fi(rx + 12), fi(cyMid), ROW_ART);
             const nm = book.armName(a);
             hud.text(nm, rx + 30, ry + 4, hud.BODY, if (r.done) NAME_OFF else NAME);
             tierPips(rx + 38 + hud.textW(nm, hud.BODY), cyMid, h.tierOf(a), 2.6);
@@ -234,7 +234,7 @@ fn drawCard(r: counter.Row, h: *const heromod.Hero, cx: i32, cy: i32) void {
         hud.text(item.effect(k, &eb), tx, cy + CARD_LINE_Y, hud.HINT, uiart.TEXT_VALUE);
         proseClipped(item.describe(k), tx, cy + CARD_PROSE_Y, tw, CARD_PROSE_LINES);
     } else if (r.arm) |a| {
-        itemart.heldArt(book.armPic(a), heromod.heldGear(a, h.worn), fi(cx + 12 + @divTrunc(cell, 2)), fi(cy + 12 + @divTrunc(cell, 2)), CARD_ART);
+        itemart.heldArt(a, heromod.heldGear(a, h.worn), fi(cx + 12 + @divTrunc(cell, 2)), fi(cy + 12 + @divTrunc(cell, 2)), CARD_ART);
         const t = h.tierOf(a);
         var nb: [48]u8 = undefined;
         const nm = std.fmt.bufPrintZ(&nb, "{s}  +{d}", .{ book.armName(a), t }) catch "?";

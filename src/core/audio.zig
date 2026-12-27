@@ -3640,9 +3640,9 @@ pub fn revertVoice(id: Id) void {
         break :blk false;
     };
     live[idx] = BANK[idx];
-    if (hadFx) awaitBake();
-    voiceFx[idx] = [_]f32{0} ** AFX_COUNT;
     if (hadFx) {
+        awaitBake();
+        voiceFx[idx] = [_]f32{0} ** AFX_COUNT;
         voiceDirty[idx] = true;
         fxSettle = FX_SETTLE;
     }

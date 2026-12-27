@@ -608,7 +608,7 @@ pub const Wanderer = struct {
             heromod.rootAt(self.pos),
         ));
 
-        heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+        heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         self.poseUpper(&wx, prot, lean, breath, shift, bowK, m);
         self.xf = wx;
     }

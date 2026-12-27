@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -446,7 +447,7 @@ fn shellBottom(xf: rl.Matrix, center: rl.Vector3, radii: rl.Vector3) f32 {
     return foe.markOn(xf, center).y - foe.hullHalfY(xf, radii);
 }
 fn cephaloMesh(sk: Skin) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     var rng = mathx.Rng.init(sk.seed);
     if (sk.matron) {
@@ -492,7 +493,7 @@ fn cephaloMesh(sk: Skin) rl.Mesh {
 }
 
 fn eyeMesh(sk: Skin, col: rl.Color) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     if (sk.matron) {
         var rng = mathx.Rng.init(sk.seed +% 313);
@@ -525,25 +526,29 @@ fn eyeMesh(sk: Skin, col: rl.Color) rl.Mesh {
 }
 
 fn abdomenMesh(sk: Skin) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     const r = sk.abdoR;
     const dy = abdoCentreY(sk);
     const ax: rl.Vector3 = if (sk.matron) v3(r * 0.98, abdoHalfY(sk), r * 0.98) else v3(r * 0.92, abdoHalfY(sk), r);
-    b.addBlob(v3(0, dy, -r * 0.72), ax, 12, 16, sk.abdo);
+    art.mottled(&b, v3(0, dy, -r * 0.72), ax, 18, 30, sk.dark, sk.abdo, 8);
     if (sk.fur) {
         var frng = mathx.Rng.init(sk.seed +% 5501);
         furOver(&b, &frng, v3(0, dy, -r * 0.72), ax, if (sk.matron) 46 else 16, r * 0.04, sk.dark);
     }
     b.addBlob(v3(0, dy * 0.5, -r * 0.18), v3(r * 0.42, r * 0.44, r * 0.40), 7, 10, sk.dark);
-    if (sk.marks) {
-        var rng = mathx.Rng.init(sk.seed +% 977);
-        var i: u32 = 0;
-        while (i < 5) : (i += 1) {
-            const t = 0.18 + @as(f32, @floatFromInt(i)) * 0.17;
-            const w = (0.30 - 0.04 * @as(f32, @floatFromInt(i))) * r + rng.range(-0.02, 0.02);
-            const y = dy + 0.55 * abdoHalfY(sk) + rng.range(-0.03, 0.03) * r;
-            b.addBlob(v3(rng.range(-0.03, 0.03), y, -r * 1.5 * t), v3(w, 0.035 * r, 0.07 * r), 5, 8, sk.mark);
+    const pigment = if (sk.marks) rgba(122, 33, 9, 255) else sk.mark;
+    for (0..5) |i| {
+        const z = 0.49 - 0.273 * @as(f32, @floatFromInt(i));
+        for ([_]f32{ -1, 1 }) |side| {
+            var last = v3(0, dy + ax.y * @sqrt(1 - z * z), -r * 0.72 + ax.z * z);
+            for (1..6) |j| {
+                const x = @as(f32, @floatFromInt(j)) * (0.134 - 0.009 * @as(f32, @floatFromInt(i)));
+                const zz = z + 0.29 * x;
+                const next = v3(side * ax.x * x, dy + ax.y * @sqrt(1 - x * x - zz * zz), -r * 0.72 + ax.z * zz);
+                b.addCapsule(last, next, r * (0.060 - x * 0.059), r * (0.052 - x * 0.059), 6, pigment);
+                last = next;
+            }
         }
     }
     b.addBlob(v3(0, dy - 0.20 * abdoHalfY(sk), -r * 1.42), v3(0.10 * r, 0.09 * r, 0.10 * r), 5, 8, sk.dark);
@@ -552,7 +557,7 @@ fn abdomenMesh(sk: Skin) rl.Mesh {
 }
 
 fn armMesh(sk: Skin, sgn: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     if (sk.matron) {
         const el = v3(sgn * 0.62, 0.74, 0.10);
@@ -587,7 +592,7 @@ fn clawProfile(sk: Skin, side: f32) [5]rl.Vector3 {
 
 fn bladeMesh(sk: Skin, side: f32) rl.Mesh {
 
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     const points = clawProfile(sk, side);
     const depths = [_]f32{ 0.085, 0.080, 0.060, 0.035, 0.010 };
@@ -639,7 +644,7 @@ fn legShape(sk: Skin, side: f32, i: usize) LegShape {
 }
 fn femurMesh(sk: Skin, sgn: f32, i: usize) rl.Mesh {
     const shape = legShape(sk, sgn, i);
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     b.addCapsule(v3(0, 0, 0), shape.knee, sk.legR * 1.15, sk.legR * 0.82, 8, sk.chitin);
     b.addBlob(v3(0, 0, 0), v3(sk.legR * 1.5, sk.legR * 1.4, sk.legR * 1.5), 5, 8, sk.dark);
@@ -650,7 +655,7 @@ fn femurMesh(sk: Skin, sgn: f32, i: usize) rl.Mesh {
 fn tibiaMesh(sk: Skin, sgn: f32, i: usize) rl.Mesh {
     var rng = mathx.Rng.init(sk.seed +% @as(u64, @intCast(i)) *% 271 +% (if (sgn > 0) @as(u64, 23) else 41));
     const shape = legShape(sk, sgn, i);
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     const knee = v3(0, 0, 0);
     const mid = shape.mid;
@@ -674,7 +679,7 @@ fn sacSurface(a: f32, polar: f32, inset: f32) rl.Vector3 {
     ));
 }
 fn sacMesh(wrecked: bool) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     var rng = mathx.Rng.init(if (wrecked) 8831 else 3307);
     if (wrecked) {
@@ -687,7 +692,7 @@ fn sacMesh(wrecked: bool) rl.Mesh {
         }
         return b.toMesh();
     }
-    b.addBlob(SAC_CENTER, SAC_RADII, 16, 24, SAC_MEM);
+    art.mottled(&b, SAC_CENTER, SAC_RADII, 20, 32, rgba(14, 31, 22, 255), rgba(128, 151, 54, 202), 12);
     for (0..9) |_| {
         const a = rng.angle();
         const polar = rng.range(0.45, 2.35);
@@ -728,7 +733,7 @@ fn sacMesh(wrecked: bool) rl.Mesh {
 }
 
 pub fn venomMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addBlob(mathx.zero3, v3(0.11, 0.10, 0.13), 7, 10, VENOM);
     b.addBlob(v3(0, 0, -0.04), v3(0.07, 0.06, 0.09), 6, 8, VENOM_DK);
@@ -736,7 +741,7 @@ pub fn venomMesh(shader: rl.Shader) rl.Model {
 }
 
 fn poolMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     var rng = mathx.Rng.init(2683);
     b.addBlob(v3(0, 0.012, 0), v3(0.82, 0.030, 0.86), 9, 14, VENOM_DK);
@@ -825,6 +830,7 @@ pub const Pool = struct {
 
 pub const Sac = struct {
     pos: rl.Vector3 = mathx.zero3,
+    win: foe.Win = .{},
     seed: f32 = 0,
     scale: f32 = 1,
     vit: combat.Vitals = combat.Vitals.initFoe(SAC_HP, SAC_UNFLINCHING, SAC_UNFLINCHING).withRes(SAC_RESISTS),
@@ -857,7 +863,7 @@ pub const Sac = struct {
         return !self.gone;
     }
     pub fn standing(self: *const Sac) bool {
-        return !self.gone and !self.killed and !self.hatched;
+        return foe.present(self);
     }
     pub fn centerWorld(self: *const Sac) rl.Vector3 {
         return rl.math.vector3Transform(SAC_CENTER, self.xform());
@@ -893,7 +899,8 @@ pub const Sac = struct {
     }
 
     pub fn update(self: *Sac, dt: f32, blade: foe.Blade) bool {
-        if (self.gone) {
+        if (self.gone or (self.win.shut() and !self.dying())) {
+            foe.idleLatch(self, blade);
             foe.tickParticles(&self.parts, dt, self.pos.y);
             return false;
         }
@@ -921,7 +928,7 @@ pub const Sac = struct {
     }
 
     pub fn tryHit(self: *Sac, blade: foe.Blade) void {
-        if (self.killed or self.hatched or self.gone) return;
+        if (!self.standing()) return;
         if (blade.active and !self.shellTouches(blade)) return;
         const s = foe.strike(&self.vit, &self.hitLatch, self.centerWorld(), self.hurtRadius(), blade) orelse return;
         self.hits += 1;
@@ -984,7 +991,8 @@ pub const Sac = struct {
 
     fn liveScale(self: *const Sac) rl.Vector3 {
         const k = self.swell();
-        const pulse = 0.055 * k * mathx.sinf(self.t * SAC_PULSE_HZ * std.math.tau);
+        const beat = self.t * SAC_PULSE_HZ * std.math.tau;
+        const pulse = 0.055 * k * (0.72 * mathx.sinf(beat) + 0.28 * mathx.sinf(2 * beat - 0.6));
         const squash = mathx.clampF(self.recoil.v, -0.20, 0.48);
         const grow = self.scale * (0.72 + 0.28 * k);
         return v3(grow * (1 - pulse * 0.5 + squash * 0.42), grow * (1 + pulse - squash), grow * (1 - pulse * 0.5 + squash * 0.42));
@@ -1241,10 +1249,8 @@ pub const Spider = struct {
         self.heroHit = null;
         self.justDied = false;
         self.parried = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -1705,8 +1711,9 @@ pub const Spider = struct {
         self.lift = 0;
         self.armSpread = 20.0 + 4.0 * breathe;
         self.armDrive = 0;
-        self.bladeOpen = 0.12;
-        self.abdoPump = 0.04 * breathe;
+        const twitch = art.glance(self.elapsed * (if (self.role == .mother) @as(f32, 0.81) else 1.71), self.seed);
+        self.bladeOpen = 0.12 + 0.09 * twitch;
+        self.abdoPump = 0.055 * mathx.sinf(self.elapsed * 1.3 + self.seed * 6.0 - 0.72);
         self.fangs = 0;
     }
     fn resolveWalk(self: *Spider) void {
@@ -2025,6 +2032,7 @@ pub const Brood = struct {
         for (m.foes[0..m.nfoes]) |h| {
             if (h.kind != .brood_sac or self.nsacs >= SAC_CAP) continue;
             self.sacs[self.nsacs] = Sac.lay(v3(h.x, caves.homeY(m, h.x, h.z, h.under), h.z), h.seed, h.scale);
+            self.sacs[self.nsacs].win.when = h.window();
             self.nsacs += 1;
         }
         foe.resetRoles(Spider, Role, &self.band, &self.n, m, roleOf);
@@ -2359,6 +2367,31 @@ test "A SAC RIPENS, THEN SPLITS — and a cut one never does" {
         try std.testing.expect(!k.update(1.0 / 60.0, .{}));
     }
     try std.testing.expect(!k.hatched);
+}
+
+test "a placed sac waits for its hour before it can hatch or take a blow" {
+    const m = try std.testing.allocator.create(wf.Map);
+    defer std.testing.allocator.destroy(m);
+    m.blank("hours");
+    m.foes[0] = .{ .kind = .brood_sac, .x = 0, .z = 0, .when = .night };
+    m.nfoes = 1;
+    const b = try std.testing.allocator.create(Brood);
+    defer std.testing.allocator.destroy(b);
+    b.* = .{ .model = undefined };
+    b.reset(m);
+    const s = &b.liveSacs()[0];
+    s.win.in = foe.Win.shareOf(s.win.when, 1);
+    try std.testing.expect(!s.standing() and foe.corporeal(s));
+    try std.testing.expect(b.clutchOf(s.pos) == null);
+    const at = s.centerWorld();
+    const blade = foe.Blade{ .active = true, .pierce = true, .a = at, .b = at, .hit = .{ .dmg = SAC_HP + 1 } };
+    try std.testing.expect(!b.pierce(blade));
+    s.t = SAC_HATCH - 0.01;
+    try std.testing.expect(!s.update(0.02, blade));
+    s.win.in = foe.Win.shareOf(s.win.when, 0);
+    try std.testing.expect(s.standing());
+    try std.testing.expect(s.update(0.02, .{}));
+    try std.testing.expect(Sac.lay(at, 0, 1).standing());
 }
 
 test "A SAC IS A TARGET, and answers everything a target has to answer" {

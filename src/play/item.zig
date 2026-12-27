@@ -2,6 +2,8 @@ const std = @import("std");
 const stats = @import("stats.zig");
 
 
+pub const Armament = enum { sword, dagger, club, bow, bell, shield, wand, torch };
+
 pub const ElemName = enum(u8) { fire, cold, lightning, chaos };
 
 pub const AilName = enum(u8) { poison, burning, chill, stun, bleed, sleep, confusion, charm, berserk, stupefy };

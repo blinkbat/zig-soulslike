@@ -25,7 +25,7 @@ pub const HitOutcome = enum {
 };
 
 
-pub const Elem = enum(u8) { fire, cold, lightning, chaos };
+pub const Elem = item.ElemName;
 
 pub const NELEM = @typeInfo(Elem).@"enum".fields.len;
 
@@ -40,20 +40,6 @@ pub fn elemName(e: Elem) [:0]const u8 {
 
 /// A number per element, WRITTEN BY NAME. Field names are matched against the enum at comptime, so a rename is a compile error and an omitted element is a 0; an array literal would silently shift on a fifth.
 pub const Spread = item.Res;
-
-comptime {
-    const mine = @typeInfo(Elem).@"enum".fields;
-    const theirs = @typeInfo(item.ElemName).@"enum".fields;
-    if (mine.len != theirs.len) @compileError("combat: item.ElemName is not the four elements");
-    for (mine, theirs) |a, b| {
-        if (a.value != b.value or !std.mem.eql(u8, a.name, b.name))
-            @compileError("combat: item.ElemName." ++ b.name ++ " does not line up with Elem." ++ a.name);
-    }
-}
-
-pub fn elemOf(n: item.ElemName) Elem {
-    return @enumFromInt(@intFromEnum(n));
-}
 
 fn pack(s: Spread) [NELEM]f32 {
     var out = [_]f32{0} ** NELEM;
@@ -232,6 +218,7 @@ pub const Vitals = struct {
     stanceMax: f32,
     sinceHit: f32 = LONG_AGO,
     sinceHurt: f32 = LONG_AGO,
+    pendingDrain: f32 = 0,
     dead: bool = false,
     regenDelay: f32 = REGEN_DELAY,
     regenRate: f32 = 1.0,
@@ -461,8 +448,9 @@ pub const Vitals = struct {
     }
 
     pub fn tickAils(self: *Vitals, dt: f32) bool {
-        var owed = Hit{};
-        var any = false;
+        var owed = Hit{ .dmg = self.pendingDrain };
+        var any = self.pendingDrain > 0;
+        self.pendingDrain = 0;
         for (&self.ails, 0..) |*s, i| {
             const row = AILS[i];
             const due = s.tick(row, dt, self.hpMax);
@@ -502,7 +490,7 @@ pub const Vitals = struct {
         }
         self.sinceHit = 0;
         if (builds) {
-            self.wake();
+            if (self.asleep()) self.wake();
             for (h.dose.v, 0..) |amt, i| self.build(@enumFromInt(i), amt);
             for (h.elem.v, 0..) |amt, i| {
                 if (amt == 0) continue;
@@ -651,10 +639,14 @@ pub fn subtendedArc(half: f32, dist: f32) f32 {
 pub fn guardStamina(h: Hit) f32 {
     return GUARD_STAM_FLAT + GUARD_STAM_PER_DMG * h.raw();
 }
-/// PoE2's own: `A/(A + 5*dmg)` is turned aside, so the same coat is worth a fifth of a middling blow.
+
+pub fn armourNegation(a: f32, dmg: f32) f32 {
+    if (a <= 0 or dmg <= 0) return 0;
+    return a / (a + 5.0 * dmg);
+}
+
 pub fn armourTaken(a: f32, dmg: f32) f32 {
-    if (a <= 0 or dmg <= 0) return dmg;
-    return dmg * (1.0 - a / (a + 5.0 * dmg));
+    return dmg * (1.0 - armourNegation(a, dmg));
 }
 
 /// A BOARD MAY NEVER STOP A BLOW OUTRIGHT: a shield ROW (`item.Arm.negate`) multiplies the base and a tree node adds to it, and the two could sum past 1.
@@ -1354,7 +1346,7 @@ pub const Quiver = struct {
 
 
 /// **TEN AILMENTS, ONE METER APIECE.** Order is the row order of `AILS` and pinned at comptime.
-pub const Ail = enum { poison, burning, chill, stun, bleed, sleep, confusion, charm, berserk, stupefy };
+pub const Ail = item.AilName;
 
 pub const NAIL = @typeInfo(Ail).@"enum".fields.len;
 
@@ -1476,21 +1468,6 @@ comptime {
     if (RIME_DUR * RIME_DPS < ailBank(.chill).max) @compileError("combat: the rime breath no longer fills a chill meter");
 }
 
-comptime {
-    @setEvalBranchQuota(4000);
-    const N = @typeInfo(item.AilName).@"enum".fields.len;
-    if (N != NAIL) @compileError("combat: `item.AilName` is not one tag per `Ail`");
-    for (@typeInfo(item.AilName).@"enum".fields, 0..) |f, i| {
-        if (!std.mem.eql(u8, f.name, @tagName(@as(Ail, @enumFromInt(i)))))
-            @compileError("combat: `item.AilName." ++ f.name ++ "` is at index " ++
-                std.fmt.comptimePrint("{d}", .{i}) ++ " where `Ail` has " ++ @tagName(@as(Ail, @enumFromInt(i))));
-    }
-}
-
-pub fn ailOfName(a: item.AilName) Ail {
-    return @enumFromInt(@intFromEnum(a));
-}
-
 pub fn ailRow(a: Ail) AilRow {
     return AILS[@intFromEnum(a)];
 }
@@ -1552,13 +1529,13 @@ pub const Status = struct {
         self.justEnded = false;
         if (self.meter <= 0 and !self.on) return 0;
         if (self.on) {
+            const step = minF(dt, self.meter * row.dur / row.max);
             self.meter = maxF(0, self.meter - row.max / row.dur * dt);
             if (self.meter <= 0) {
                 self.* = .{};
                 self.justEnded = true;
-                return 0;
             }
-            return hpMax * row.hpFrac / row.dur * dt;
+            return hpMax * row.hpFrac / row.dur * step;
         }
         self.sinceDose += dt;
         if (self.meter >= row.max) {
@@ -1667,6 +1644,34 @@ test "THE SLOWS MULTIPLY, AND THE BARGAIN PULLS THE OTHER WAY" {
     try std.testing.expect(!mad.ailOn(.berserk));
     try std.testing.expectApproxEqAbs(400.0 * ailRow(.berserk).hpFrac, paid, 4.0);
     try std.testing.expectApproxEqAbs(@as(f32, 1), mad.dmgMult(), 1e-6);
+}
+
+test "a timed ailment pays for exactly its duration, including the last partial frame" {
+    var row = ailBank(.poison);
+    row.dur = 0.2;
+    for ([_]f32{ 0.05, 0.07, 0.4 }) |dt| {
+        var status = Status{ .on = true, .meter = row.max };
+        var total: f32 = 0;
+        for (0..6) |_| {
+            total += status.tick(row, dt, 100);
+            if (status.justEnded) break;
+        }
+        try std.testing.expect(status.justEnded);
+        try std.testing.expectApproxEqAbs(100 * row.hpFrac, total, 0.0001);
+        try std.testing.expectEqual(@as(f32, 0), status.tick(row, dt, 100));
+    }
+}
+
+test "Nightcap Grease builds sleep across blows until the next hit wakes the sleeper" {
+    var body = Vitals.initFoe(400, 999, 999);
+    const coat = item.useBank(.nightcap_grease).coat;
+    for (0..4) |i| {
+        _ = body.hit(.{ .dmg = 1, .dose = Doses.one(.sleep, coat.amt) });
+        _ = body.tickAils(0.1);
+        try std.testing.expectEqual(i == 3, body.asleep());
+    }
+    _ = body.hit(.{ .dmg = 1 });
+    try std.testing.expect(!body.asleep());
 }
 
 test "A TICK DOES NOT WAKE A SLEEPER, AND A BLOW DOES" {

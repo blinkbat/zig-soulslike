@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -237,10 +238,11 @@ fn classify(sensed: f32, homeGap: f32, scale: f32, blinkReady: bool, rooted: boo
 
 pub const Model = struct {
     bone: [N]rl.Mesh,
+    web: [2]rl.Mesh,
     mat: rl.Material,
 
     pub fn init(shader: rl.Shader) Model {
-        return .{ .bone = buildBones(), .mat = gfx.material(shader, "blinkbat") };
+        return .{ .bone = buildBones(), .web = .{ webMesh(false), webMesh(true) }, .mat = gfx.material(shader, "blinkbat") };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
@@ -250,6 +252,9 @@ pub const Model = struct {
         for (0..N) |i| {
             if (i == HELD) continue;
             rl.drawMesh(self.bone[i], self.mat, b.xf[i]);
+        }
+        for (b.webs) |wing| {
+            for (wing, 0..) |panel, i| rl.drawMesh(self.web[@intFromBool(i == 2)], self.mat, panel);
         }
     }
 };
@@ -322,6 +327,7 @@ pub const Bat = struct {
     aiRng: mathx.Rng = mathx.Rng.init(2),
 
     xf: [N]rl.Matrix = undefined,
+    webs: [2][3]rl.Matrix = undefined,
     rest: [N]rl.Vector3 = undefined,
 
     pub fn spawn(home: rl.Vector3, faceYaw: f32, scale: f32, seed: f32) Bat {
@@ -406,10 +412,8 @@ pub const Bat = struct {
         self.drank = false;
         self.startled = false;
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.warp) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -831,11 +835,11 @@ pub const Bat = struct {
         const cam = 12.0 + 16.0 * wing;
         inline for (.{ .{ SHL, ELL, WRL, 1.0 }, .{ SHR, ELR, WRR, -1.0 } }) |w| {
             const side: f32 = w[3];
-            const lagE = mathx.sinf((self.wingPhase - 0.08) * std.math.tau) * (1.0 - dk);
-            const lagW = mathx.sinf((self.wingPhase - 0.17) * std.math.tau) * (1.0 - dk);
+            const lagE = mathx.sinf((self.wingPhase - 0.08) * std.math.tau) * (1.0 - dk) * (1.0 - furl);
+            const lagW = mathx.sinf((self.wingPhase - 0.17) * std.math.tau) * (1.0 - dk) * (1.0 - furl);
             setLocal(&wx, w[0], self.rest, mul3(rz(side * sweep), rx(-cam), ry(side * (10.0 + 8.0 * wing))));
             setLocal(&wx, w[1], self.rest, mul(rz(side * (fold + 14.0 * lagE)), rx(-8.0 - 10.0 * lagE)));
-            setLocal(&wx, w[2], self.rest, mul(rz(side * (fold * 0.7 + 18.0 * lagW)), rx(-6.0 - 12.0 * lagW)));
+            setLocal(&wx, w[2], self.rest, mul(rz(side * (fold * 0.7 + 18.0 * lagW - 44.0 * (1.0 - furl))), rx(-6.0 - 12.0 * lagW)));
         }
 
         const tuck = (46.0 + 16.0 * bite + 26.0 * feed - 30.0 * dk) * (1.0 - furl);
@@ -849,6 +853,18 @@ pub const Bat = struct {
 
         wx[HELD] = wx[WRR];
         self.xf = wx;
+        inline for (.{ .{ SHL, ELL, WRL, HIPL }, .{ SHR, ELR, WRR, HIPR } }, 0..) |bones, i| {
+            const shoulder = foe.markOn(wx[bones[0]], mathx.zero3);
+            const elbow = foe.markOn(wx[bones[1]], mathx.zero3);
+            const wrist = foe.markOn(wx[bones[2]], mathx.zero3);
+            const hip = foe.markOn(wx[bones[3]], mathx.zero3);
+            const tip = foe.markOn(wx[bones[2]], WING_TIPS[i][0]);
+            self.webs[i] = .{
+                webFrame(hip, shoulder, elbow),
+                webFrame(hip, elbow, wrist),
+                webFrame(wrist, tip, hip),
+            };
+        }
     }
 
     fn retreatAmt(self: *const Bat) f32 {
@@ -965,6 +981,52 @@ pub const Roost = struct {
 };
 
 
+const WING_TIPS = [2][3]rl.Vector3{ fingers(WRL), fingers(WRR) };
+
+fn fingers(i: usize) [3]rl.Vector3 {
+    const side: f32 = if (i == WRL) 1.0 else -1.0;
+    var rng = mathx.Rng.init(0x8A7 + @as(u64, @intCast(i)) * 7919);
+    const spokes = [3][2]f32{ .{ 0.560, -26.0 }, .{ 0.640, 6.0 }, .{ 0.470, 40.0 } };
+    var tips: [3]rl.Vector3 = undefined;
+    for (spokes, 0..) |sp, k| {
+        const length = sp[0] * H * (1.0 + rng.range(-0.035, 0.035));
+        const a = mathx.radians(sp[1] + rng.range(-3.0, 3.0));
+        tips[k] = v3(side * length * (0.84 * mathx.sinf(a) - 0.39), -length * mathx.cosf(a) * 0.76, length * mathx.sinf(a));
+    }
+    return tips;
+}
+
+fn webFrame(at: rl.Vector3, a: rl.Vector3, b: rl.Vector3) rl.Matrix {
+    const x = mathx.subV(a, at);
+    const y = mathx.subV(b, at);
+    const z = mathx.normVOr(mathx.crossV(x, y), v3(0, 0, 1));
+    return .{
+        .m0 = x.x, .m4 = y.x, .m8 = z.x, .m12 = at.x,
+        .m1 = x.y, .m5 = y.y, .m9 = z.y, .m13 = at.y,
+        .m2 = x.z, .m6 = y.z, .m10 = z.z, .m14 = at.z,
+        .m3 = 0, .m7 = 0, .m11 = 0, .m15 = 1,
+    };
+}
+
+fn webMesh(scallop: bool) rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.cloth);
+    const steps: usize = if (scallop) 12 else 1;
+    var prev = v3(1, 0, 0);
+    for (1..steps + 1) |i| {
+        const u = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
+        const width = if (scallop) 1.0 - 0.23 * @sin(std.math.pi * u) else 1.0;
+        const p = v3((1 - u) * width, u * width, 0);
+        const n = v3(0, 0, 1);
+        const back = v3(0, 0, -1);
+        const edge = if (scallop) rgba(68, 18, 24, 255) else MEMBRANE;
+        b.triColored(.{ mathx.zero3, prev, p }, .{ n, n, n }, .{ MEMBRANE_DK, edge, edge });
+        b.triColored(.{ mathx.zero3, p, prev }, .{ back, back, back }, .{ MEMBRANE_DK, edge, edge });
+        prev = p;
+    }
+    return b.toMesh();
+}
+
 fn membrane(b: *Builder, root: rl.Vector3, a: rl.Vector3, z: rl.Vector3, col: rl.Color) void {
     const normal = mathx.normV(mathx.crossV(mathx.subV(a, root), mathx.subV(z, root)));
     var prev = a;
@@ -987,7 +1049,7 @@ fn buildBones() [N]rl.Mesh {
 }
 
 fn boneMesh(i: usize) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x8A7 + @as(u64, @intCast(i)) * 7919);
     const len = struct {
         fn to(child: usize, parent: usize) f32 {
@@ -1009,6 +1071,10 @@ fn boneMesh(i: usize) rl.Mesh {
         CHEST => {
             b.setMat(.hide);
             const up: f32 = len(NECK, CHEST);
+            for ([_]usize{ SHL, SHR }) |shoulder| {
+                const joint = mathx.subV(REST[shoulder], REST[CHEST]);
+                b.addCapsule(v3(0, joint.y * 0.57, 0), joint, 0.074 * H, 0.049 * H, 10, HIDE);
+            }
             b.addBlob(v3(0, up * 0.10, 0.020 * H), v3(0.128 * H, 0.104 * H, 0.094 * H), 6, 10, HIDE);
             b.addBlob(v3(0, up * 0.05, 0.088 * H), v3(0.050 * H, 0.086 * H, 0.038 * H), 5, 8, HIDE_DK);
             var k: i32 = 0;
@@ -1017,11 +1083,7 @@ fn boneMesh(i: usize) rl.Mesh {
                 const rr = (0.020 + rng.range(-0.004, 0.006)) * H;
                 b.addCapsule(v3(-0.104 * H, y, 0.010 * H), v3(0.104 * H, y, 0.010 * H), rr, rr, 6, HIDE_DK);
             }
-            b.setMat(.cloth);
-            inline for (.{ 1.0, -1.0 }) |sgn| {
-                const sx: f32 = sgn;
-                membrane(&b, v3(sx * 0.096 * H, 0.05 * H, 0), v3(sx * 0.180 * H, 0.05 * H, 0), v3(sx * 0.066 * H, -0.12 * H, 0), MEMBRANE);
-            }
+            art.ruff(&b, v3(0, up * 0.73, 0), 0.084 * H, 0.070 * H, HIDE_DK, rgba(69, 36, 42, 255), .{ .count = 18, .seed = 980, .reach = 0.083 * H, .fall = 0.13 * H, .width = 0.030 * H });
         },
         NECK => {
             b.setMat(.hide);
@@ -1075,25 +1137,16 @@ fn boneMesh(i: usize) rl.Mesh {
             const down: f32 = -len(if (i == SHL) @as(usize, ELL) else @as(usize, ELR), i);
             b.addCapsule(v3(0, 0, 0), v3(0, down, 0), 0.052 * H, 0.040 * H, 9, HIDE);
             b.addBlob(v3(side * 0.014 * H, -0.012 * H, 0), v3(0.048 * H, 0.044 * H, 0.044 * H), 5, 8, HIDE_DK);
-            b.setMat(.cloth);
-            membrane(&b, mathx.zero3, v3(side * -0.11 * H, down * 0.72, 0.004 * H), v3(0, down, 0), MEMBRANE);
         },
         ELL, ELR => {
-            const side: f32 = if (i == ELL) 1.0 else -1.0;
             const down: f32 = -len(if (i == ELL) @as(usize, WRL) else @as(usize, WRR), i);
             b.setMat(.hide);
             b.addCapsule(v3(0, 0, 0), v3(0, down, 0), 0.040 * H, 0.028 * H, 9, HIDE);
-            b.setMat(.cloth);
-            membrane(&b, mathx.zero3, v3(side * -0.105 * H, down * 0.64, 0.004 * H), v3(0, down, 0), MEMBRANE);
         },
         WRL, WRR => {
             const side: f32 = if (i == WRL) 1.0 else -1.0;
-            const spokes = [3][2]f32{ .{ 0.560, -26.0 }, .{ 0.640, 6.0 }, .{ 0.470, 40.0 } };
             var prev: ?rl.Vector3 = null;
-            for (spokes, 0..) |sp, k| {
-                const L = sp[0] * H * (1.0 + rng.range(-0.035, 0.035));
-                const a = mathx.radians(sp[1] + rng.range(-3.0, 3.0));
-                const tip = v3(side * L * mathx.cosf(a) * 0.34, -L * @abs(mathx.cosf(a)) * 0.62, L * mathx.sinf(a));
+            for (WING_TIPS[@intFromBool(i == WRR)], 0..) |tip, k| {
                 b.setMat(.hide);
                 const r0 = (0.020 - 0.0035 * @as(f32, @floatFromInt(k))) * H;
                 b.addCapsule(v3(0, 0, 0), tip, r0, r0 * 0.24, 7, HIDE_DK);
@@ -1273,11 +1326,29 @@ test "THE BODY IS LARGE, and every world point it owns rides the hover" {
 test "the wingspan is a wing, not a pair of arms" {
     const r = REST;
     const spar = mathx.lenV(mathx.subV(r[WRL], r[SHL]));
-    const strut = 0.640 * H;
-    const half = SHOULDER_HALF * H + spar + strut * 0.34;
-    std.debug.print("  spar {d:.2} m + longest strut {d:.2} m: half-span {d:.2} m, wing to wing {d:.2} m\n", .{ spar, strut, half, half * 2 });
+    var bat = testBat();
+    var span: f32 = 0;
+    for ([_]f32{ 0, 0.5, 1 }) |fold| {
+        bat.roostK = fold;
+        for (0..32) |j| {
+            bat.wingPhase = @as(f32, @floatFromInt(j)) / 32;
+            bat.pose();
+            for (bat.webs, [_]usize{ WRL, WRR }, 0..) |panels, wrist, i| {
+                const tip = foe.markOn(bat.xf[wrist], WING_TIPS[i][0]);
+                const edge = foe.markOn(panels[2], v3(1, 0, 0));
+                try std.testing.expect(mathx.lenV(mathx.subV(tip, edge)) < 0.00001);
+                const seam = foe.markOn(panels[1], v3(0, 1, 0));
+                try std.testing.expect(mathx.lenV(mathx.subV(seam, foe.markOn(panels[2], mathx.zero3))) < 0.00001);
+            }
+            if (fold == 0) {
+                const left = foe.markOn(bat.xf[WRL], WING_TIPS[0][1]);
+                const right = foe.markOn(bat.xf[WRR], WING_TIPS[1][1]);
+                span = @max(span, @abs(left.x - right.x));
+            }
+        }
+    }
     try std.testing.expect(spar > mathx.lenV(mathx.subV(r[KNEEL], r[HIPL])));
-    try std.testing.expect(half * 2 > H * 1.6);
+    try std.testing.expect(span > H * 1.6);
 }
 
 test "a body goes out the one way every body goes out" {

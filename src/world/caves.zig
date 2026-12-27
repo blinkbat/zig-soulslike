@@ -78,6 +78,10 @@ const Lerp = struct {
         const b = mathx.lerpF(ghostHeight(f, field, self.i01), ghostHeight(f, field, self.i11), self.tx);
         return base + mathx.lerpF(a, b, self.tz);
     }
+
+    fn sample(self: Lerp, f: Fields, open: f32) Sample {
+        return .{ .open = open, .floor = self.hgt(f, f.floor, f.base), .roof = self.hgt(f, f.roof, f.base) };
+    }
 };
 
 const covF = wf.covF;
@@ -118,7 +122,7 @@ pub fn openAt(f: Fields, px: f32, pz: f32) f32 {
 pub fn sampleAt(f: Fields, px: f32, pz: f32) Sample {
     if (!f.any) return .{ .open = 0, .floor = 0, .roof = 0 };
     const l = Lerp.of(f.half, px, pz);
-    return .{ .open = l.cov(f.cov), .floor = l.hgt(f, f.floor, f.base), .roof = l.hgt(f, f.roof, f.base) };
+    return l.sample(f, l.cov(f.cov));
 }
 
 fn ghostHeight(f: Fields, field: []const u8, i: usize) f32 {
@@ -135,21 +139,30 @@ fn ghostHeight(f: Fields, field: []const u8, i: usize) f32 {
     return wf.caveH(field[best]);
 }
 
+fn hollowAt(f: Fields, px: f32, pz: f32) ?Sample {
+    if (!f.any) return null;
+    const l = Lerp.of(f.half, px, pz);
+    const open = l.cov(f.cov);
+    if (open < EDGE_F) return null;
+    const s = l.sample(f, open);
+    return if (s.hollow()) s else null;
+}
+
 /// THE FLOOR UNDER A BODY, decided by the CEILING: feet under a chamber's roof are in the chamber, and there is no walking up onto the hill through it. Feet at or over the roof are out on the land.
+pub fn chamberAt(f: Fields, px: f32, pz: f32, fromY: f32) ?Sample {
+    const s = hollowAt(f, px, pz) orelse return null;
+    if (fromY >= s.roof) return null;
+    return s;
+}
+
 pub fn supportAt(f: Fields, land: f32, px: f32, pz: f32, fromY: f32) Support {
-    // Rock is the common answer under a body as much as along a sight line (`spaceAt`): `ghostHeight`'s ghost fill scans a 3x3 per corner where a point is unpainted, and this runs per body per frame.
-    if (openAt(f, px, pz) < EDGE_F) return .{ .y = land, .surface = .land };
-    const s = sampleAt(f, px, pz);
-    if (!s.hollow() or fromY >= s.roof) return .{ .y = land, .surface = .land };
+    const s = chamberAt(f, px, pz, fromY) orelse return .{ .y = land, .surface = .land };
     return .{ .y = s.floor, .surface = .cave };
 }
 
 pub fn spaceAt(f: Fields, land: f32, px: f32, py: f32, pz: f32) Space {
     if (py > land) return .sky;
-    // Rock is the common answer along a sight line, and coverage alone settles it.
-    if (openAt(f, px, pz) < EDGE_F) return .rock;
-    const s = sampleAt(f, px, pz);
-    if (!s.hollow()) return .rock;
+    const s = hollowAt(f, px, pz) orelse return .rock;
     if (py >= s.floor and py <= s.roof) return .cave;
     return .rock;
 }
@@ -167,10 +180,7 @@ pub const SHELTER_CONTOUR: f32 = 2.0;
 /// **ONE DELIBERATE DIFFERENCE:** `env.cutShelterAt` dilates the coverage over a 3×3 before baking, because the texture is BILINEAR and a field
 /// going hard to 0 outside the contour steps at every mouth. That is filtering, not the predicate — a body one cell outside a chamber is under the sky.
 pub fn shelterAt(f: Fields, land: f32, px: f32, py: f32, pz: f32) f32 {
-    // The sky is the common answer here too and `hollow()` already needs this compare: `sampleAt`'s eight ghost scans are wasted on every point outside a chamber.
-    if (openAt(f, px, pz) < EDGE_F) return 0;
-    const s = sampleAt(f, px, pz);
-    if (!s.hollow()) return 0;
+    const s = hollowAt(f, px, pz) orelse return 0;
     const thick = land - s.roof;
     if (thick <= 0) return 0;
     const cov = s.open * mathx.clampF(thick / SHELTER_FADE, 0, 1);
@@ -297,7 +307,14 @@ pub fn fill(g: Grids, b: Brush, out: *[4]usize) bool {
 }
 
 pub fn fieldsOf(m: *const wf.Map) Fields {
-    return .{ .cov = &m.caveCov, .floor = &m.caveFloor, .roof = &m.caveRoof, .half = m.half, .any = m.anyCave() };
+    var f = pointFields(m);
+    f.any = m.anyCave();
+    return f;
+}
+
+/// For local hollow checks, the four coverage samples decide without scanning the entire lattice.
+pub fn pointFields(m: *const wf.Map) Fields {
+    return .{ .cov = &m.caveCov, .floor = &m.caveFloor, .roof = &m.caveRoof, .half = m.half, .any = true };
 }
 
 pub fn gridsOf(m: *wf.Map) Grids {
@@ -471,10 +488,10 @@ pub fn roomAt(f: Fields, px: f32, pz: f32, radius: f32, stature: f32) bool {
 
 /// WHERE A POSTED BODY STANDS: the chamber floor for a row marked `under`, and the land for every row that is not. A cave that has been filled in since gives the land back rather than dropping the body through the world.
 pub fn homeY(m: *const wf.Map, px: f32, pz: f32, under: bool) f32 {
-    const land = m.heightAt(px, pz);
-    if (!under) return land;
-    const s = sampleAt(fieldsOf(m), px, pz);
-    return if (s.hollow()) s.floor else land;
+    if (under) {
+        if (hollowAt(pointFields(m), px, pz)) |s| return s.floor;
+    }
+    return m.heightAt(px, pz);
 }
 
 /// The floor that roofs `head` of room under ground at `land` with `ROOF_MIN` of rock over it, on the height lattice's own step so the carve lands where the panel says.
@@ -1006,10 +1023,13 @@ test "fill puts the rock back and the floor under it goes with it" {
 
     const land = m.heightAt(0, 0);
     try std.testing.expectEqual(Surface.cave, supportAt(fieldsOf(m), land, 0, 0, -2).surface);
+    try std.testing.expectEqual(sampleAt(fieldsOf(m), 0, 0).floor, homeY(m, 0, 0, true));
+    try std.testing.expectEqual(land, homeY(m, 0, 0, false));
 
     _ = fill(gridsOf(m), .{ .px = 0, .pz = 0, .r = 12, .floor = 0, .roof = 0 }, &span);
     try std.testing.expect(!m.anyCave());
     try std.testing.expectEqual(Surface.land, supportAt(fieldsOf(m), land, 0, 0, -2).surface);
+    try std.testing.expectEqual(land, homeY(m, 0, 0, true));
 }
 
 test "a carved map round-trips through the writer, and a map with no cave writes no record" {
@@ -1215,21 +1235,14 @@ test "a body too tall for the low stretch is refused it, and one that fits is no
     try std.testing.expect(!roomAt(f, low[0], low[1], 0.36, 3.0));
 }
 
-test "the bench is written to worlds/test_caves.world" {
+test "the cave bench round-trips without replacing an existing map" {
     const m = std.testing.allocator.create(wf.Map) catch unreachable;
     defer std.testing.allocator.destroy(m);
     m.* = .{};
     bench.author(m);
-    try wf.save(BENCH_PATH, m);
-
-    const text = try std.fs.cwd().readFileAlloc(std.testing.allocator, BENCH_PATH, 8 << 20);
-    defer std.testing.allocator.free(text);
-    const back = std.testing.allocator.create(wf.Map) catch unreachable;
+    const back = try wf.roundTripBench(BENCH_PATH, m);
     defer std.testing.allocator.destroy(back);
-    var line: usize = 0;
-    try wf.parse(text, back, &line);
     try std.testing.expectEqualSlices(u8, &m.caveCov, &back.caveCov);
-    std.debug.print("bench file: {d} KB" ++ NL, .{text.len / 1024});
 }
 
 test "a carve on FLAT ground still opens: the chamber is there and the hill over it is not" {

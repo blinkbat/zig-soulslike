@@ -927,6 +927,13 @@ pub const Builder = struct {
     matf: f32 = 0,
     animY: f32 = 0,
     shapeN: f32 = 0,
+    rounded: bool = false,
+
+    pub fn figure() Builder {
+        var b = init();
+        b.rounded = true;
+        return b;
+    }
 
     pub fn init() Builder {
         return .{
@@ -976,12 +983,11 @@ pub const Builder = struct {
     }
 
     fn quadUV(self: *Builder, a: rl.Vector3, b: rl.Vector3, c: rl.Vector3, d: rl.Vector3, n: rl.Vector3, col: rl.Color, ta: rl.Vector2, tb: rl.Vector2, tc: rl.Vector2, td: rl.Vector2) void {
-        self.vert(a, n, col, ta.x, ta.y);
-        self.vert(b, n, col, tb.x, tb.y);
-        self.vert(c, n, col, tc.x, tc.y);
-        self.vert(a, n, col, ta.x, ta.y);
-        self.vert(c, n, col, tc.x, tc.y);
-        self.vert(d, n, col, td.x, td.y);
+        self.surface(.{ a, b, c, d }, .{ n, n, n, n }, col, .{ ta, tb, tc, td });
+    }
+
+    fn surface(self: *Builder, p: [4]rl.Vector3, n: [4]rl.Vector3, col: rl.Color, uv: [4]rl.Vector2) void {
+        inline for (.{ 0, 1, 2, 0, 2, 3 }) |i| self.vert(p[i], n[i], col, uv[i].x, uv[i].y);
     }
 
     pub fn quadSmooth(self: *Builder, a: rl.Vector3, b: rl.Vector3, c: rl.Vector3, d: rl.Vector3, na: rl.Vector3, nb: rl.Vector3, nc: rl.Vector3, nd: rl.Vector3, col: rl.Color) void {
@@ -1077,29 +1083,44 @@ pub const Builder = struct {
         const f = axisFrame(a, b);
         const o = self.shapeOff();
         const rmid = @max(0.5 * (ra + rb), 0.02);
-        self.ringBand(a, b, f.u, f.w, ra, rb, sides, col, o, rmid, o.y, o.y + f.len);
+        self.ringBand(a, b, f.u, f.w, ra, rb, sides, col, o, rmid, o.y, o.y + f.len, null);
     }
 
-    fn ringBand(self: *Builder, a: rl.Vector3, b: rl.Vector3, u: rl.Vector3, w: rl.Vector3, ra: f32, rb: f32, sides: i32, col: rl.Color, o: rl.Vector2, rmid: f32, va: f32, vb: f32) void {
+    fn ringBand(self: *Builder, a: rl.Vector3, b: rl.Vector3, u: rl.Vector3, w: rl.Vector3, ra: f32, rb: f32, sides: i32, col: rl.Color, o: rl.Vector2, rmid: f32, va: f32, vb: f32, cap: ?rl.Vector3) void {
+        if (sides <= 0) return;
         const sf: f32 = @floatFromInt(sides);
+        const span = mathx.subV(b, a);
+        const length = mathx.lenV(span);
+        const rise = if (self.rounded) ra - rb else (ra - rb) * mathx.cosf(std.math.pi / sf);
+        const slope = mathx.scaleV(mathx.normVOr(span, v3(0, 1, 0)), rise);
+        var d0 = dirOn(u, w, 0);
+        var arc0 = o.x;
         var s: i32 = 0;
         while (s < sides) : (s += 1) {
-            const a0 = std.math.tau * @as(f32, @floatFromInt(s)) / sf;
             const a1 = std.math.tau * @as(f32, @floatFromInt(s + 1)) / sf;
-            const d0 = dirOn(u, w, a0);
             const d1 = dirOn(u, w, a1);
             const p0 = scaleAdd(a, d0, ra);
             const p1 = scaleAdd(a, d1, ra);
             const p2 = scaleAdd(b, d1, rb);
             const p3 = scaleAdd(b, d0, rb);
-            const radial = norm3(mathx.addV(d0, d1));
-            const span = mathx.subV(b, a);
-            const length = mathx.lenV(span);
-            const axial = mathx.scaleV(mathx.normVOr(span, v3(0, 1, 0)), (ra - rb) * mathx.cosf(std.math.pi / sf));
-            const nmid = if (length > 1e-6) norm3(mathx.addV(mathx.scaleV(radial, length), axial)) else radial;
-            const arc0 = a0 * rmid + o.x;
             const arc1 = a1 * rmid + o.x;
-            self.quadUV(p0, p1, p2, p3, nmid, col, .{ .x = arc0, .y = va }, .{ .x = arc1, .y = va }, .{ .x = arc1, .y = vb }, .{ .x = arc0, .y = vb });
+            var normals: [4]rl.Vector3 = undefined;
+            if (self.rounded) {
+                if (cap) |centre| {
+                    inline for (.{ p0, p1, p2, p3 }, 0..) |p, i| normals[i] = norm3(mathx.subV(p, centre));
+                } else {
+                    const n0 = norm3(mathx.addV(mathx.scaleV(d0, length), slope));
+                    const n1 = norm3(mathx.addV(mathx.scaleV(d1, length), slope));
+                    normals = .{ n0, n1, n1, n0 };
+                }
+            } else {
+                const radial = norm3(mathx.addV(d0, d1));
+                const nmid = if (length > 1e-6) norm3(mathx.addV(mathx.scaleV(radial, length), slope)) else radial;
+                normals = @splat(nmid);
+            }
+            self.surface(.{ p0, p1, p2, p3 }, normals, col, .{ .{ .x = arc0, .y = va }, .{ .x = arc1, .y = va }, .{ .x = arc1, .y = vb }, .{ .x = arc0, .y = vb } });
+            d0 = d1;
+            arc0 = arc1;
         }
     }
 
@@ -1107,7 +1128,7 @@ pub const Builder = struct {
         const f = axisFrame(a, b);
         const o = self.shapeOff();
         const rmid = @max(0.5 * (ra + rb), 0.02);
-        self.ringBand(a, b, f.u, f.w, ra, rb, sides, col, o, rmid, o.y, o.y + f.len);
+        self.ringBand(a, b, f.u, f.w, ra, rb, sides, col, o, rmid, o.y, o.y + f.len, null);
         self.dome(a, neg(f.axis), f.u, f.w, ra, sides, col, o, rmid, o.y, -1);
         self.dome(b, f.axis, f.u, f.w, rb, sides, col, o, rmid, o.y + f.len, 1);
     }
@@ -1130,9 +1151,9 @@ pub const Builder = struct {
             const v0 = vAt + vSign * r * t0;
             const v1 = vAt + vSign * r * t1;
             if (vSign > 0) {
-                self.ringBand(c1, c0, u, w, r * mathx.cosf(t1), r * mathx.cosf(t0), sides, col, o, rmid, v1, v0);
+                self.ringBand(c1, c0, u, w, r * mathx.cosf(t1), r * mathx.cosf(t0), sides, col, o, rmid, v1, v0, c);
             } else {
-                self.ringBand(c0, c1, u, w, r * mathx.cosf(t0), r * mathx.cosf(t1), sides, col, o, rmid, v0, v1);
+                self.ringBand(c0, c1, u, w, r * mathx.cosf(t0), r * mathx.cosf(t1), sides, col, o, rmid, v0, v1, c);
             }
         }
     }
@@ -1168,16 +1189,33 @@ pub const Builder = struct {
         while (j < segs) : (j += 1) {
             const t0 = std.math.pi * @as(f32, @floatFromInt(j)) / gf;
             const t1 = std.math.pi * @as(f32, @floatFromInt(j + 1)) / gf;
+            const st0 = mathx.sinf(t0);
+            const st1 = mathx.sinf(t1);
+            const y0 = c.y - r.y * mathx.cosf(t0);
+            const y1 = c.y - r.y * mathx.cosf(t1);
+            var p0 = v3(c.x, y0, c.z - r.z * st0);
+            var p3 = v3(c.x, y1, c.z - r.z * st1);
+            var a0: f32 = 0;
             var s: i32 = 0;
             while (s < sides) : (s += 1) {
-                const a0 = std.math.tau * @as(f32, @floatFromInt(s)) / sf;
                 const a1 = std.math.tau * @as(f32, @floatFromInt(s + 1)) / sf;
-                const p0 = onBlob(c, r, t0, a0);
-                const p1 = onBlob(c, r, t0, a1);
-                const p2 = onBlob(c, r, t1, a1);
-                const p3 = onBlob(c, r, t1, a0);
-                const g = v3((0.25 * (p0.x + p1.x + p2.x + p3.x) - c.x) * inv.x * inv.x, (0.25 * (p0.y + p1.y + p2.y + p3.y) - c.y) * inv.y * inv.y, (0.25 * (p0.z + p1.z + p2.z + p3.z) - c.z) * inv.z * inv.z);
-                self.quadUV(p0, p1, p2, p3, norm3(g), col, .{ .x = a0 * rmid + o.x, .y = o.y + t0 * r.y }, .{ .x = a1 * rmid + o.x, .y = o.y + t0 * r.y }, .{ .x = a1 * rmid + o.x, .y = o.y + t1 * r.y }, .{ .x = a0 * rmid + o.x, .y = o.y + t1 * r.y });
+                const x = r.x * mathx.sinf(a1);
+                const z = r.z * mathx.cosf(a1);
+                const p1 = v3(c.x - x * st0, y0, c.z - z * st0);
+                const p2 = v3(c.x - x * st1, y1, c.z - z * st1);
+                var normals: [4]rl.Vector3 = undefined;
+                if (self.rounded) {
+                    inline for (.{ p0, p1, p2, p3 }, 0..) |p, i| {
+                        normals[i] = norm3(v3((p.x - c.x) * inv.x * inv.x, (p.y - c.y) * inv.y * inv.y, (p.z - c.z) * inv.z * inv.z));
+                    }
+                } else {
+                    const g = v3((0.25 * (p0.x + p1.x + p2.x + p3.x) - c.x) * inv.x * inv.x, (0.25 * (p0.y + p1.y + p2.y + p3.y) - c.y) * inv.y * inv.y, (0.25 * (p0.z + p1.z + p2.z + p3.z) - c.z) * inv.z * inv.z);
+                    normals = @splat(norm3(g));
+                }
+                self.surface(.{ p0, p1, p2, p3 }, normals, col, .{ .{ .x = a0 * rmid + o.x, .y = o.y + t0 * r.y }, .{ .x = a1 * rmid + o.x, .y = o.y + t0 * r.y }, .{ .x = a1 * rmid + o.x, .y = o.y + t1 * r.y }, .{ .x = a0 * rmid + o.x, .y = o.y + t1 * r.y } });
+                p0 = p1;
+                p3 = p2;
+                a0 = a1;
             }
         }
     }
@@ -1356,10 +1394,6 @@ fn axisFrame(a: rl.Vector3, b: rl.Vector3) AxisFrame {
     const u = norm3(cross(axis, seed));
     return .{ .axis = axis, .u = u, .w = norm3(cross(axis, u)), .len = mathx.lenV(d) };
 }
-fn onBlob(c: rl.Vector3, r: rl.Vector3, t: f32, ang: f32) rl.Vector3 {
-    const st = mathx.sinf(t);
-    return v3(c.x - r.x * mathx.sinf(ang) * st, c.y - r.y * mathx.cosf(t), c.z - r.z * mathx.cosf(ang) * st);
-}
 
 fn sgnPow(t: f32, p: f32) f32 {
     const a = @abs(t);
@@ -1523,5 +1557,29 @@ test "capsule normals follow their rounded ends and tapered sides" {
             }
         }
         try std.testing.expect(capVertices > 16);
+    }
+}
+
+test "figure normals follow the ellipsoid and tapered shaft without changing UVs or geometry" {
+    var flat = Builder.init();
+    defer flat.deinit();
+    var smooth = Builder.figure();
+    defer smooth.deinit();
+    for ([_]*Builder{ &flat, &smooth }) |mesh| {
+        mesh.addBlob(mathx.zero3, v3(2, 1, 0.5), 8, 13, rl.Color.white);
+        mesh.addCapsule(mathx.zero3, v3(0, 2, 0), 0.5, 0.3, 12, rl.Color.white);
+    }
+    try std.testing.expectEqualSlices(f32, flat.pos.items, smooth.pos.items);
+    try std.testing.expectEqualSlices(f32, flat.uv.items, smooth.uv.items);
+    for (0..smooth.vertCount()) |i| {
+        const p = smooth.pos.items[i * 3 ..][0..3];
+        const n = smooth.nrm.items[i * 3 ..][0..3];
+        const expected = if (i < 8 * 13 * 6)
+            norm3(v3(p[0] / 4, p[1], p[2] * 4))
+        else if (i < 8 * 13 * 6 + 12 * 6)
+            norm3(v3(p[0], (0.5 - 0.1 * p[1]) * 0.1, p[2]))
+        else
+            norm3(v3(p[0], if (p[1] > 1) p[1] - 2 else p[1], p[2]));
+        try std.testing.expect(mathx.dotV(expected, v3(n[0], n[1], n[2])) > 0.9999);
     }
 }

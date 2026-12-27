@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -468,10 +469,8 @@ pub const Delver = struct {
         self.parried = false;
         self.surged = false;
         self.threw = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -1205,7 +1204,7 @@ pub const Delver = struct {
         const headAt = mathx.subV(REST[HEAD], WAIST);
 
         const headPitch = -22.0 * self.posed[1] + 16.0 * self.posed[2] + 10.0 * self.posed[3];
-        const headYaw = 12.0 * self.posed[3];
+        const headYaw = 12.0 * self.posed[3] + 6.0 * art.glance(self.elapsed * 1.1, self.seed) * (1 - self.posed[1]);
         self.xf[HEAD] = mul(mul3(ry(headYaw), rx(headPitch), tr(headAt.x, headAt.y + 0.04 * self.posed[1], headAt.z)), self.xf[CHEST]);
 
         for ([_]usize{ ARML, ARMR }, [_]usize{ CLAWL, CLAWR }, [_]f32{ 1, -1 }) |ai, ci, sgn| {
@@ -1387,19 +1386,19 @@ fn rockInto(b: *Builder) void {
 }
 
 fn rockMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     rockInto(&b);
     return b.toMesh();
 }
 
 pub fn rockModel(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     rockInto(&b);
     return b.toModel(shader);
 }
 
 fn bodyMesh(chest: bool) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xD31E);
     b.setMat(.skin);
     if (chest) {
@@ -1426,11 +1425,22 @@ fn bodyMesh(chest: bool) rl.Mesh {
     return b.toMesh();
 }
 fn headMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(HULLS[3].center, HULLS[3].radii, 10, 18, HIDE);
     b.addCapsule(v3(0, -0.02, 0.18), v3(0, -0.06, 0.38), 0.14, 0.09, 9, SNOUT);
-    b.addBlob(v3(0, -0.06, 0.41), v3(0.10, 0.075, 0.07), 5, 10, SNOUT);
+    art.mottled(&b, v3(0, -0.06, 0.41), v3(0.10, 0.075, 0.07), 8, 14, HIDE, SNOUT, 5);
+    for ([_]f32{ -1, 1 }) |side| {
+        b.addBlob(v3(side * 0.038, -0.05, 0.471), v3(0.014, 0.023, 0.009), 5, 8, HIDE);
+        for (0..5) |i| {
+            const a = @as(f32, @floatFromInt(i)) - 2;
+            const origin = v3(side * 0.070, -0.06 + a * 0.016, 0.396);
+            const mid = v3(side * 0.172, -0.052 + a * 0.042, 0.406);
+            const tip = v3(side * (0.315 - a * a * 0.019), -0.094 + a * 0.068, 0.33 + a * 0.035);
+            b.addCylinder(origin, mid, 0.009, 0.005, 6, CLAW);
+            b.addCapsule(mid, tip, 0.005, 0.002, 5, CLAW);
+        }
+    }
     b.addBlob(v3(0, 0.09, 0.12), v3(0.185, 0.042, 0.18), 5, 11, PLATE);
     b.setMat(.plain);
     b.addBlob(v3(0.16, 0.015, 0.22), v3(0.030, 0.026, 0.026), 4, 8, EYE);
@@ -1439,14 +1449,14 @@ fn headMesh() rl.Mesh {
 }
 
 fn armMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, -0.02, 0.02), v3(side * 0.12, -0.14, 0.44), 0.19, 0.125, 16, HIDE_LO);
     return b.toMesh();
 }
 
 fn clawMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.05, -0.09, 0.40), 0.125, 0.10, 12, HIDE_LO);
     b.addBlob(v3(side * 0.05, -0.10, 0.44), v3(0.14, 0.11, 0.13), 7, 14, HIDE_LO);
@@ -1463,20 +1473,20 @@ fn clawMesh(side: f32) rl.Mesh {
 }
 
 fn hindMesh(lower: bool) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(mathx.zero3, if (lower) HIND_LOWER else HIND_UPPER, if (lower) 0.105 else 0.15, if (lower) 0.075 else 0.105, 12, HIDE_LO);
     return b.toMesh();
 }
 
 fn footMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, 0, 0.055), v3(0.13, 0.07, 0.17), 9, 16, HIDE_LO);
     return b.toMesh();
 }
 fn tailMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(0, -0.06, -0.34), 0.17, 0.10, 12, HIDE_LO);
     b.addBlob(v3(0, -0.08, -0.40), v3(0.10, 0.09, 0.10), 7, 14, HIDE_LO);
@@ -1484,7 +1494,7 @@ fn tailMesh() rl.Mesh {
 }
 
 fn moundMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x50110);
     b.setMat(.stone);
     b.addBlob(v3(0, -0.62, 0.08), v3(0.74, 1.30, 1.06), 6, 14, SOIL);

@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -188,10 +189,10 @@ fn restPose() [N]rl.Vector3 {
 
 // Screen goes as albedo^(1/2.2); authored UNDER the ravager's because the water sheet is the brighter backdrop.
 
-const HIDE = rgba(9, 13, 11, 208);
-const HIDE_LT = rgba(14, 19, 16, 194);
-const HIDE_DK = rgba(5, 8, 7, 214);
-const BELLY = rgba(48, 52, 42, 200);
+const HIDE = rgba(7, 17, 14, 251);
+const HIDE_LT = rgba(18, 40, 33, 249);
+const HIDE_DK = rgba(4, 7, 7, 252);
+const BELLY = rgba(38, 43, 28, 251);
 const SILT = rgba(74, 68, 52, 190);
 const EYE = rgba(180, 226, 150, 40);
 const GULLET = rgba(122, 44, 48, 96);
@@ -450,10 +451,8 @@ pub const Lurker = struct {
     }
 
     fn stateStep(self: *Lurker, dt: f32, hero: rl.Vector3, bounds: f32) void {
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
 
         self.elapsed += dt;
         self.t += dt;
@@ -826,7 +825,7 @@ pub const Lurker = struct {
         heromod.setJoint(&wx, &self.rest, HEAD, S4, mul(rx(HEAD_BEND * self.swing - 26.0 * react + GAPE_PITCH * aim), rz(-6.0 * self.swingL2)));
         const gape = GAPE * mathx.clampF(self.swing * 0.5 + 0.5, 0, 1) * self.up + TONGUE_GAPE * aim - 34.0 * react;
         heromod.setJoint(&wx, &self.rest, JAW, HEAD, rx(gape));
-        const trail = -18.0 * self.swingL2 + 10.0 * react;
+        const trail = -18.0 * self.swingL2 + 10.0 * react + 5.5 * mathx.sinf(self.elapsed * 2.8 + self.seed * 9.0);
         const flare = BARB_SPLAY * (1.0 + 0.55 * aim);
         heromod.setJoint(&wx, &self.rest, BARBL, HEAD, mul(rx(trail), rz(-flare - 5.0 * self.swingL2)));
         heromod.setJoint(&wx, &self.rest, BARBR, HEAD, mul(rx(trail), rz(flare + 5.0 * self.swingL2)));
@@ -931,8 +930,6 @@ pub const Marsh = struct {
         hero: rl.Vector3,
         bounds: f32,
         blade: foe.Blade,
-        ctx: anytype,
-        comptime yank: fn (@TypeOf(ctx), rl.Vector3, f32) void,
     ) ?foe.Blow {
         for (self.live()) |*l| {
             if (foe.corporeal(l) and l.hidden() and l.pooled()) l.ripple(dt);
@@ -941,10 +938,7 @@ pub const Marsh = struct {
         for (self.live()) |*l| {
             switch (l.update(dt, l.threat.aim(hero), bounds, blade)) {
                 .none => {},
-                .struck => |s| {
-                    foe.worseBlow(&blow, s.hit, l.pos, &l.threat);
-                    if (s.pull > 0) yank(ctx, l.pos, s.pull);
-                },
+                .struck => |s| foe.worsePull(&blow, s.hit, l.pos, &l.threat, s.pull),
             }
         }
         return blow;
@@ -1024,7 +1018,13 @@ fn buildBone(b: *Builder, i: usize, rest: [N]rl.Vector3) void {
             }
         },
         HEAD => {
-            b.addBlob(v3(0, 0.010 * H, 0.055 * H), v3(HEAD_R * H * 0.86, 0.062 * H, 0.155 * H), 11, 7, HIDE);
+            art.mottled(b, v3(0, 0.010 * H, 0.055 * H), v3(HEAD_R * H * 0.86, 0.062 * H, 0.155 * H), 12, 26, HIDE_DK, HIDE_LT, 11);
+            for ([_]f32{ -1, 1 }) |s| {
+                for (0..5) |j| {
+                    const t = @as(f32, @floatFromInt(j)) / 4;
+                    art.plume(b, v3(s * 0.157 * H, 0, (0.10 - 0.13 * t) * H), v3(s * 0.29 * H, (0.12 * t - 0.04) * H, -0.008 * H), v3(s * (0.32 - 0.05 * t) * H, (0.18 * t - 0.06) * H, (-0.08 - t * 0.12) * H), v3(0, 0.028 * H, 0.021 * H), HIDE, SILT);
+                }
+            }
             b.addBlob(v3(0, -0.012 * H, 0.030 * H), v3(HEAD_R * H * 0.72, 0.042 * H, 0.120 * H), 9, 6, BELLY);
             b.addBlob(v3(0, 0.004 * H, 0.150 * H), v3(0.082 * H, 0.046 * H, 0.058 * H), 8, 6, HIDE_LT);
                         // Eyes sit PROUD of the dome, the one place the relief law does not apply: sunk to y 0.048 against a crown at 0.072 they were inside the mass.

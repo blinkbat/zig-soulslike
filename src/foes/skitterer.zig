@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -225,6 +226,7 @@ pub const Skitterer = struct {
     state: State = .idle,
     t: f32 = 0,
     phase: f32 = 0,
+    elapsed: f32 = 0,
     speed: f32 = 0,
     speedS: f32 = 0,
     sliceCool: f32 = 0,
@@ -387,12 +389,11 @@ pub const Skitterer = struct {
     }
 
     fn stateStep(self: *Skitterer, dt: f32, hero: rl.Vector3, bounds: f32) void {
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
 
         self.t += dt;
+        self.elapsed += dt;
         self.vit.tick(dt);
         self.sliceCool = mathx.maxF(0, self.sliceCool - dt);
         foe.tickBody(self, dt, hero, bounds, AGGRO_R, SHOVE_DECAY);
@@ -536,7 +537,7 @@ pub const Skitterer = struct {
         const fall: f32 = if (self.state == .dead) mathx.clampF(self.t / (DEATH_DUR * 0.7), 0, 1) else 0;
         const k = self.sliceAmt();
 
-        const roll = mathx.sinf(self.phase * std.math.pi) * 7.0 * m;
+        const roll = mathx.sinf(self.phase * std.math.tau) * 5.0 * m;
         const heave = mathx.sinf(self.phase * std.math.tau) * 0.030 * W * m;
         const pitch = 16.0 * k - 22.0 * react;
         const sink = (0.34 * W * fall) + (0.05 * W * react);
@@ -550,7 +551,7 @@ pub const Skitterer = struct {
 
         const drive = SLICE_THROUGH * 0.5 * (k + 1.0) - REAR_BACK;
         const bend = [4]f32{ 0.42, 0.28, 0.19, 0.11 };
-        const sway = mathx.sinf(self.phase * std.math.pi + 0.7) * 5.5 * m;
+        const sway = mathx.sinf(self.phase * std.math.tau + 0.7) * 5.5 * m;
         inline for (.{ SP0, SP1, SP2, SP3 }, 0..) |b, i| {
             const parent = if (i == 0) KEEL else b - 1;
             heromod.setJoint(&wx, &self.rest, b, parent, mul(
@@ -558,7 +559,8 @@ pub const Skitterer = struct {
                 ry(sway * bend[i] / bend[0]),
             ));
         }
-        heromod.setJoint(&wx, &self.rest, BLADE, SP3, rx(-drive * 0.10));
+        const cant = 9.0 * art.glance(self.elapsed * 0.87, self.seed) * (1 - m) * (1 - fall) * (1 - @abs(k));
+        heromod.setJoint(&wx, &self.rest, BLADE, SP3, mul(rx(-drive * 0.10), rz(cant)));
 
         self.poseRibs(&wx, m, react, fall);
         self.xf = wx;
@@ -689,6 +691,11 @@ fn buildMeshes() [N]rl.Mesh {
 }
 
 fn headBase(b: *Builder, rng: *mathx.Rng) void {
+    for ([_]f32{ -1, 1 }) |s| {
+        const spur = v3(s * 0.31 * W, 0.046 * W, -0.12 * W);
+        b.addCapsule(v3(s * 0.15 * W, 0, 0), spur, 0.045 * W, 0.029 * W, 8, BONE_DK);
+        b.addCapsule(spur, v3(s * 0.267 * W, 0.148 * W, -0.25 * W), 0.031 * W, 0.007 * W, 8, BONE);
+    }
     b.addBlob(v3(0, 0.005 * W, -0.055 * W), v3(0.195 * W, 0.150 * W, 0.130 * W), 6, 9, BONE);
     b.addBlob(v3(EYE_C.x, EYE_C.y, EYE_C.z - 0.058 * W), v3(0.268 * W, 0.158 * W, 0.085 * W), 6, 10, BONE_LT);
     inline for (.{ 1.0, -1.0 }) |sgn| {
@@ -713,7 +720,7 @@ fn headBase(b: *Builder, rng: *mathx.Rng) void {
 }
 
 fn headShutMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x5C17 + @as(u64, BLADE));
     b.setMat(.plain);
     headBase(&b, &rng);

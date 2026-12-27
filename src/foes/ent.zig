@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -370,10 +371,8 @@ pub const Ent = struct {
         self.groaned = false;
         self.deflect.tick(dt);
         self.justDied = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -638,7 +637,7 @@ pub const Ent = struct {
             .lift = sink,
         }, facingDeg, self.pos);
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
             heromod.deadLegs(&wx, self.rest, dk);
         }
@@ -660,7 +659,7 @@ pub const Ent = struct {
         setLocal(wx, SPINE, rest, mul3(rx(waist * 0.38), ry(-0.25 * prot - 16.0 * sw), rz(lean * 0.4 + creak * 0.5 - 0.3 * lumber + 3.0 * shud)));
         setLocal(wx, CHEST, rest, mul3(rx(waist * 0.62), ry(-0.4 * prot - 22.0 * sw), rz(lean * 0.3 + creak * 0.4 - 0.2 * lumber + 5.0 * shud)));
         setLocal(wx, NECK, rest, mul3(rx(-7.0 * drive + 6.0 * dk - 5.0 * stun - 10.0 * shud), ry(-6.0 * sw), rz(2.0 * shud)));
-        setLocal(wx, CROWN, rest, mul3(rx(-14.0 * drive + 11.0 * dk - 22.0 * stun - 18.0 * shud), ry(-0.3 * prot - 8.0 * sw), rz(lean + creak + 9.0 * shud)));
+        setLocal(wx, CROWN, rest, mul3(rx(-14.0 * drive + 11.0 * dk - 22.0 * stun - 18.0 * shud), ry(-0.3 * prot - 8.0 * sw), rz(lean + creak + 9.0 * shud + 3.0 * art.glance(self.elapsed * 0.32, self.seed) * (1 - dk))));
 
         const armStun = -30.0 * stun;
         const swing = -6.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -790,7 +789,7 @@ fn ridges(b: *Builder, rng: *mathx.Rng, len: f32, r: f32, n: u32) void {
 }
 
 fn boleMesh(rTop: f32, rBot: f32, len: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.bark);
     b.addCapsule(v3(0, 0, 0), v3(0, -len * H, 0), rTop * H, rBot * H, 12, BARK);
@@ -799,7 +798,7 @@ fn boleMesh(rTop: f32, rBot: f32, len: f32, seed: u64) rl.Mesh {
 }
 
 fn trunkMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xE102);
     b.setMat(.bark);
     inline for (.{ -1.0, 1.0 }) |side| {
@@ -835,7 +834,7 @@ fn trunkMesh() rl.Mesh {
 }
 
 fn crownMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0xEC0E);
     b.setMat(.bark);
     b.addCapsule(v3(0, -0.062 * H, 0), v3(0, 0.052 * H, 0), 0.078 * H, 0.086 * H, 12, BARK);
@@ -867,18 +866,18 @@ fn crownMesh() rl.Mesh {
         const rise = rng.range(0.15, 0.26) * H;
         const root = v3(mathx.cosf(a) * 0.048 * H, 0.040 * H, mathx.sinf(a) * 0.048 * H);
         propwood.deadLimbTinted(&b, &rng, root, a, reach, rise, 0.034 * H, 3, if (boughs & 1 == 0) BARK else BARK_LIVE, SPLINTER);
-        tips[boughs] = v3(root.x + mathx.cosf(a) * reach * 0.72, root.y + rise * 0.86, root.z + mathx.sinf(a) * reach * 0.72);
+        tips[boughs] = v3(root.x + mathx.cosf(a) * reach * 0.58, root.y + rise, root.z + mathx.sinf(a) * reach * 0.58);
     }
 
     b.setMat(.plant);
     for (tips) |tip| {
         var n: u32 = 0;
         while (n < 3) : (n += 1) {
-            const at = v3(
-                tip.x * rng.range(0.52, 1.0) + rng.signed() * 0.016 * H,
-                tip.y * rng.range(0.60, 1.02) - 0.010 * H,
-                tip.z * rng.range(0.52, 1.0) + rng.signed() * 0.016 * H,
-            );
+            const at = mathx.addV(tip, v3(rng.signed() * 0.048 * H, -rng.range(0.042, 0.123) * H, rng.signed() * 0.041 * H));
+            b.addCapsule(tip, at, 0.006 * H, 0.003 * H, 6, BARK_DK);
+            const bend = mathx.lerpV(tip, at, 0.55);
+            const drop = mathx.addV(at, v3(rng.signed() * 0.052 * H, -rng.range(0.022, 0.095) * H, -0.044 * H));
+            art.plume(&b, tip, bend, drop, v3(0.027 * H, 0.003 * H, 0.016 * H), CANKER, if (n == 1) BARK_LIVE else rgba(71, 69, 22, 255));
             b.addBlob(at, v3(0.017 * H, 0.022 * H, 0.017 * H), 5, 7, ACORN_SHELL);
             b.addBlob(v3(at.x, at.y + 0.018 * H, at.z), v3(0.018 * H, 0.009 * H, 0.018 * H), 4, 7, ACORN_CUP);
         }
@@ -886,15 +885,15 @@ fn crownMesh() rl.Mesh {
 
     b.setMat(.plain);
     inline for (.{ -1.0, 1.0 }) |side| {
-        b.addBlob(v3(side * 0.036 * H, 0.006 * H, 0.062 * H), v3(0.024 * H, 0.022 * H, 0.014 * H), 6, 7, KNOTHOLE);
-        b.addBlob(v3(side * 0.036 * H, 0.006 * H, 0.072 * H), v3(0.014 * H, 0.013 * H, 0.008 * H), 5, 7, EYE);
+        b.addBlob(v3(side * 0.036 * H, 0.006 * H, 0.079 * H), v3(0.024 * H, 0.022 * H, 0.014 * H), 6, 7, KNOTHOLE);
+        b.addBlob(v3(side * 0.036 * H, 0.006 * H, 0.089 * H), v3(0.014 * H, 0.013 * H, 0.008 * H), 5, 7, EYE);
     }
     b.addCapsule(v3(-0.030 * H, -0.038 * H, 0.066 * H), v3(0.030 * H, -0.042 * H, 0.066 * H), 0.014 * H, 0.011 * H, 6, KNOTHOLE);
     return b.toMesh();
 }
 
 fn boughMesh(side: f32, len: f32, rTop: f32, rBot: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
         // WABI-SABI BETWEEN THE INSTANCES, NOT ALONG ONE: alternated segment by segment the two tones band a limb like a barber's pole, so the pick is per LIMB.
     const tone = if (seed & 1 == 0) BARK else BARK_LIVE;
@@ -911,7 +910,7 @@ fn boughMesh(side: f32, len: f32, rTop: f32, rBot: f32, seed: u64) rl.Mesh {
 
 /// The hand is the far end of the bough, and it is what the sweep is measured to.
 fn clawMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0xE1C1 else 0xE1C2);
     b.setMat(.bark);
     const wrist = v3(0, 0, 0);
@@ -934,7 +933,7 @@ fn clawMesh(side: f32) rl.Mesh {
 }
 
 fn rootFootMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) @as(u64, 0xE00F) else 0xE010);
     b.setMat(.bark);
     b.addBlob(v3(0, 0.008 * H, 0.014 * H), v3(0.066 * H, 0.036 * H, 0.080 * H), 8, 7, BARK);
@@ -950,7 +949,7 @@ fn rootFootMesh(side: f32) rl.Mesh {
 
 /// ONE NUT, drawn by `game.drawArrows` off the shared `archer.Shot` pipeline.
 pub fn acornModel(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plant);
     b.addBlob(v3(0, 0, 0), v3(ACORN_R, ACORN_R * 1.35, ACORN_R), 7, 8, ACORN_SHELL);
     b.addBlob(v3(0, ACORN_R * 0.95, 0), v3(ACORN_R * 1.05, ACORN_R * 0.45, ACORN_R * 1.05), 5, 8, ACORN_CUP);

@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -399,10 +400,8 @@ pub const Mastodon = struct {
         }
         self.justDied = false;
         self.parried = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.vit.tick(dt);
         self.elapsed += dt;
         self.t += dt;
@@ -855,7 +854,7 @@ pub const Mastodon = struct {
         heromod.setJoint(&wx, &self.rest, TAIL2, TAIL1, mul(ry(lazy * 0.6 + lash * 0.25), rx(10.0)));
         const flap = mathx.sinf(self.elapsed * 1.1 + self.seed * 3.0) * 10.0 * (1.0 - load);
         heromod.setJoint(&wx, &self.rest, EARL, HEAD, mul(rz(-24.0 - flap - 18.0 * react), ry(-30.0 * load)));
-        heromod.setJoint(&wx, &self.rest, EARR, HEAD, mul(rz(24.0 + flap + 18.0 * react), ry(30.0 * load)));
+        heromod.setJoint(&wx, &self.rest, EARR, HEAD, mul(rz(24.0 + flap + 18.0 * react), ry(30.0 * load + 13 * art.glance(self.elapsed * 0.58, self.seed) * (1 - dk))));
 
         const tuck: f32 = if (self.state == .lunge_air) 0.5 * lg.air else dk * 0.5;
         wolf.legs(&wx, &self.rest, W, ph, g, stride, m * (1.0 - dk) * (1.0 - lg.air), crouch, tuck);
@@ -937,13 +936,13 @@ fn buildBones() [N]rl.Mesh {
     mesh[TAIL2] = tailMesh(2, 0.36);
     mesh[EARL] = earMesh(1.0);
     mesh[EARR] = earMesh(-1.0);
-    inline for (.{ wolf.SHL, wolf.SHR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.115, 0.098);
-    inline for (.{ wolf.ELL, wolf.ELR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.096, 0.086);
-    inline for (.{ wolf.CAL, wolf.CAR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.086, 0.088);
+    inline for (.{ wolf.SHL, wolf.SHR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.115, 0.098, false);
+    inline for (.{ wolf.ELL, wolf.ELR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.096, 0.086, false);
+    inline for (.{ wolf.CAL, wolf.CAR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.086, 0.088, true);
     inline for (.{ wolf.PAWL, wolf.PAWR }) |b| mesh[b] = footMesh();
-    inline for (.{ wolf.HIPL, wolf.HIPR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.130, 0.104);
-    inline for (.{ wolf.STL, wolf.STR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.100, 0.088);
-    inline for (.{ wolf.HKL, wolf.HKR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.088, 0.090);
+    inline for (.{ wolf.HIPL, wolf.HIPR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.130, 0.104, false);
+    inline for (.{ wolf.STL, wolf.STR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.100, 0.088, false);
+    inline for (.{ wolf.HKL, wolf.HKR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.088, 0.090, true);
     inline for (.{ wolf.HPAWL, wolf.HPAWR }) |b| mesh[b] = footMesh();
     return mesh;
 }
@@ -961,7 +960,7 @@ fn hornInto(b: *Builder, rng: *mathx.Rng, root: rl.Vector3, dir: rl.Vector3, len
 }
 
 fn hipMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     b.addBlob(v3(0, 0.02 * W, 0.02 * W), v3(0.22 * W, 0.20 * W, 0.26 * W), 10, 8, HIDE);
     b.addBlob(v3(0, -0.10 * W, 0.04 * W), v3(0.19 * W, 0.10 * W, 0.22 * W), 8, 6, BELLY);
@@ -970,7 +969,7 @@ fn hipMesh() rl.Mesh {
 }
 
 fn loinMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     b.addBlob(v3(0, 0.005 * W, 0.08 * W), v3(0.235 * W, 0.215 * W, 0.34 * W), 10, 8, HIDE);
     b.addBlob(v3(0, -0.14 * W, 0.08 * W), v3(0.21 * W, 0.10 * W, 0.30 * W), 8, 6, BELLY);
@@ -978,10 +977,21 @@ fn loinMesh() rl.Mesh {
 }
 
 fn withersMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x3A01);
     b.setMat(.hide);
-    b.addBlob(v3(0, 0.02 * W, -0.06 * W), v3(0.245 * W, 0.235 * W, 0.36 * W), 10, 8, HIDE);
+    art.mottled(&b, v3(0, 0.02 * W, -0.06 * W), v3(0.245 * W, 0.235 * W, 0.36 * W), 14, 22, HIDE_DK, HIDE_LT, 8);
+    for ([_]f32{ -1, 1 }) |s| {
+        var shag = mathx.Rng.init(if (s < 0) 0x5AC else 0x5AD);
+        for (0..19) |j| {
+            const z = (@as(f32, @floatFromInt(j)) / 18 - 0.5) * 0.48;
+            const x = @sqrt(1 - z * z / (0.36 * 0.36)) * s;
+            const root = v3(x * 0.179 * W, 0.142 * W, (z - 0.060) * W);
+            const bend = v3(x * 0.30 * W, 0.079 * W, (z - 0.091) * W);
+            const fringe = v3(x * shag.range(0.216, 0.27) * W, -shag.range(0.105, 0.214) * W, (z - 0.125) * W);
+            art.plume(&b, root, bend, fringe, v3(0, 0.004 * W, shag.range(0.024, 0.05) * W), HIDE_DK, if (j % 5 == 0) HIDE_LT else HIDE);
+        }
+    }
     b.addBlob(v3(0, -0.13 * W, -0.04 * W), v3(0.22 * W, 0.11 * W, 0.30 * W), 8, 6, BELLY);
     b.addBlob(v3(0, 0.20 * W, -0.10 * W), v3(0.17 * W, 0.11 * W, 0.24 * W), 8, 6, HIDE_DK);
     b.setMat(.stone);
@@ -1003,7 +1013,7 @@ fn withersMesh() rl.Mesh {
 }
 
 fn neckMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x3A02);
     b.setMat(.hide);
     b.addCapsule(v3(0, 0.02 * W, -0.10 * W), v3(0, -0.04 * W, 0.20 * W), 0.20 * W, 0.17 * W, 10, HIDE);
@@ -1016,7 +1026,7 @@ fn neckMesh() rl.Mesh {
 }
 
 fn headMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x3A03);
     b.setMat(.hide);
     b.addBlob(v3(0, 0.02 * W, 0.02 * W), v3(0.17 * W, 0.15 * W, 0.20 * W), 9, 7, HIDE);
@@ -1050,7 +1060,7 @@ fn headMesh() rl.Mesh {
 }
 
 fn jawMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     b.addBlob(v3(0, -0.02 * W, 0.06 * W), v3(0.11 * W, 0.045 * W, 0.12 * W), 8, 6, HIDE_DK);
     b.setMat(.plain);
@@ -1064,10 +1074,11 @@ fn jawMesh() rl.Mesh {
 }
 
 fn tailMesh(i: u32, len: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     const r0: f32 = 0.070 - 0.014 * @as(f32, @floatFromInt(i));
-    const tip = v3(0, -len * 0.45 * W, -len * W);
+    const rest = restPose();
+    const tip = if (i < 2) mathx.subV(rest[TAIL0 + i + 1], rest[TAIL0 + i]) else v3(0, -len * 0.45 * W, -len * W);
     b.addCapsule(v3(0, 0, 0), tip, r0 * W, r0 * 0.78 * W, 7, HIDE_DK);
     if (i == 2) {
         b.addBlob(tip, v3(0.075 * W, 0.070 * W, 0.085 * W), 4, 8, HIDE_LT);
@@ -1076,25 +1087,30 @@ fn tailMesh(i: u32, len: f32) rl.Mesh {
 }
 
 fn earMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
     b.addBlob(v3(side * 0.09 * W, 0.02 * W, -0.02 * W), v3(0.11 * W, 0.15 * W, 0.030 * W), 5, 7, HIDE);
     b.addBlob(v3(side * 0.08 * W, 0.02 * W, -0.01 * W), v3(0.08 * W, 0.11 * W, 0.020 * W), 4, 6, HIDE_LT);
     return b.toMesh();
 }
 
-fn columnMesh(side: f32, len: f32, r0: f32, r1: f32) rl.Mesh {
-    var b = Builder.init();
+fn columnMesh(side: f32, len: f32, r0: f32, r1: f32, foot: bool) rl.Mesh {
+    var b = Builder.figure();
     b.setMat(.hide);
     b.addBlob(v3(0, 0.01 * W, 0), v3(r0 * W * 1.1, r0 * W * 0.9, r0 * W * 1.1), 4, 8, HIDE);
-    b.addCapsule(v3(0, 0, 0), v3(side * 0.004 * W, -len * W, 0), r0 * W, r1 * W, 9, HIDE);
+    const end = v3(side * 0.004 * W, -len * W, 0);
+    if (foot) {
+        b.addCylinder(mathx.zero3, mathx.addV(end, v3(0, 0.036 * W, 0)), r0 * W, r1 * W, 14, HIDE);
+    } else {
+        b.addCapsule(mathx.zero3, end, r0 * W, r1 * W, 12, HIDE);
+    }
     return b.toMesh();
 }
 
 fn footMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.hide);
-    b.addBlob(v3(0, 0.030 * W, 0.010 * W), v3(0.105 * W, 0.050 * W, 0.110 * W), 6, 9, HIDE_DK);
+    b.addBlob(v3(0, 0.038 * W, 0.010 * W), v3(0.111 * W, 0.038 * W, 0.118 * W), 7, 15, HIDE_DK);
     var i: u32 = 0;
     while (i < 4) : (i += 1) {
         const a = -0.9 + 0.6 * @as(f32, @floatFromInt(i));

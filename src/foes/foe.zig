@@ -416,6 +416,7 @@ pub fn anyParried(foes: anytype) bool {
 }
 
 pub fn winOf(f: anytype) Win {
+    if (comptime @hasField(std.meta.Child(@TypeOf(f)), "win")) return f.win;
     if (comptime !@hasField(std.meta.Child(@TypeOf(f)), "leash")) return .{};
     return f.leash.win;
 }
@@ -427,6 +428,10 @@ pub fn offField(f: anytype) bool {
 
 pub fn corporeal(f: anytype) bool {
     return f.alive() and !f.dying();
+}
+
+pub fn present(f: anytype) bool {
+    return corporeal(f) and !offField(f);
 }
 
 
@@ -612,9 +617,7 @@ test "THE DARK NARROWS THE RING IT IS MEASURED AGAINST, and a flame on the body 
 pub fn rouseWithin(foes: anytype, at: rl.Vector3, r: f32) u32 {
     var n: u32 = 0;
     for (foes) |*f| {
-        if (!corporeal(f)) continue;
-                // A body that is not out at this hour cannot be called out of it — the bell would have raised a shade at noon.
-        if (offField(f)) continue;
+        if (!present(f)) continue;
         if (mathx.distXZ(f.pos, at) > r) continue;
         f.leash.call();
         n += 1;
@@ -1101,7 +1104,7 @@ pub fn hemXform(root: rl.Matrix, lean: f32, phase: f32, moving: f32, sway: f32) 
 pub fn boneMeshes(comptime N: usize, rest: [N]rl.Vector3, comptime buildBone: fn (*gfx.Builder, usize, [N]rl.Vector3) void) [N]rl.Mesh {
     var mesh: [N]rl.Mesh = undefined;
     for (0..N) |i| {
-        var b = gfx.Builder.init();
+        var b = gfx.Builder.figure();
         buildBone(&b, i, rest);
         mesh[i] = b.toMesh();
     }
@@ -1438,6 +1441,13 @@ pub fn grip(root: *combat.Root, chill: *combat.Chill, vit: *combat.Vitals, dt: f
     const rotted = vit.tickAils(dt);
     if (vit.ailProcced(.chill)) chill.touch();
     return .{ .was = at, .on = on, .killed = bitten or frozen or rotted, .downed = !vit.dead and (vit.ailProcced(.stun) or vit.ailProcced(.sleep)) };
+}
+
+pub fn gripAndReact(self: anytype, dt: f32, comptime onDeath: fn (@TypeOf(self)) void) Grip {
+    const held = grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+    if (held.killed) onDeath(self);
+    if (held.downed) staggerFrom(self, true);
+    return held;
 }
 
 pub const Parry = struct {
@@ -3405,6 +3415,7 @@ pub const Threat = struct {
 pub const Blow = struct {
     hit: combat.Hit,
     from: rl.Vector3,
+    pull: f32 = 0,
     on: Victim = .hero,
     at: rl.Vector3 = mathx.zero3,
 };
@@ -3428,12 +3439,16 @@ pub fn clearTurned() void {
 }
 
 pub fn worseBlow(worst: *?Blow, h: combat.Hit, from: rl.Vector3, th: *const Threat) void {
+    worsePull(worst, h, from, th, 0);
+}
+
+pub fn worsePull(worst: *?Blow, h: combat.Hit, from: rl.Vector3, th: *const Threat, pull: f32) void {
     const on = th.on;
     if (on == .foe) {
         pushTurned(.{ .hit = h, .from = from, .on = on, .at = th.atFoe });
         return;
     }
-    const cand = Blow{ .hit = h, .from = from, .on = on };
+    const cand = Blow{ .hit = h, .from = from, .on = on, .pull = pull };
     const had = worst.* orelse {
         worst.* = cand;
         return;
@@ -3443,6 +3458,18 @@ pub fn worseBlow(worst: *?Blow, h: combat.Hit, from: rl.Vector3, th: *const Thre
         return;
     }
     if (h.raw() > had.hit.raw()) worst.* = cand;
+}
+
+test "only the selected blow carries its pull" {
+    var blow: ?Blow = null;
+    const hero = Threat{};
+    const spirit = Threat{ .on = .spirit, .hasSpirit = true };
+    worsePull(&blow, .{ .dmg = 4 }, mathx.zero3, &hero, 2);
+    worsePull(&blow, .{ .dmg = 8 }, mathx.zero3, &spirit, 5);
+    try std.testing.expectEqual(@as(f32, 2), blow.?.pull);
+    worseBlow(&blow, .{ .dmg = 6 }, mathx.zero3, &hero);
+    worsePull(&blow, .{ .dmg = 3 }, mathx.zero3, &hero, 9);
+    try std.testing.expectEqual(@as(f32, 0), blow.?.pull);
 }
 
 pub fn groupBlow(foes: anytype, dt: f32, hero: rl.Vector3, bounds: f32, blade: Blade) ?Blow {

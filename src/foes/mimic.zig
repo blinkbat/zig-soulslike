@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -200,7 +201,7 @@ pub const Model = struct {
         rl.drawMesh(self.lid.meshes[0], self.lid.materials[0], m.xf[LID]);
         if (m.rise <= 0.001) return;
         for (0..N) |i| {
-            if (i == HEAD or i == LID) continue;
+            if (i == LID) continue;
             rl.drawMesh(self.bone[i], self.mat, m.xf[i]);
         }
     }
@@ -311,6 +312,7 @@ pub const Mimic = struct {
         return self.state == .chest;
     }
     pub fn glowAmt(self: *const Mimic) f32 {
+        if (foe.offField(self)) return 0;
         if (self.state == .dead) return mathx.maxF(0, 1.0 - self.t / (DEATH_DUR * 0.5));
         if (self.state == .chest) return 0.75 + 0.10 * mathx.sinf(self.elapsed * 1.6 + self.seed * 6.28);
         return 0.85 + 0.15 * mathx.sinf(self.elapsed * 7.0) + 0.6 * self.lid;
@@ -328,9 +330,13 @@ pub const Mimic = struct {
         return foe.bearingDeg(self.pos, self.facing, hero);
     }
 
-        /// The man tried to open it, or hit it. `justWoke` stays up until `game` plays the beat: Y and an arrow both wake it outside `update`.
+    pub fn canWake(self: *const Mimic) bool {
+        return self.asleep() and foe.present(self);
+    }
+
+    /// The man tried to open it, or hit it. `justWoke` stays up until `game` plays the beat: Y and an arrow both wake it outside `update`.
     pub fn wake(self: *Mimic) void {
-        if (self.state != .chest) return;
+        if (!self.canWake()) return;
         self.justWoke = true;
         self.leash.provoke();
         self.chips(foe.markOn(self.xf[HEAD], v3(0, 0.1, 0)), v3(0, 1, 0), CHIP_RISE, 2.6);
@@ -363,10 +369,8 @@ pub const Mimic = struct {
         }
         self.justDied = false;
         self.parried = false;
-        const grip = foe.grip(&self.root, &self.chill, &self.vit, dt, self.pos);
+        const grip = foe.gripAndReact(self, dt, enterDeath);
         defer grip.hold(&self.pos);
-        if (grip.killed) self.enterDeath();
-        if (grip.downed) foe.staggerFrom(self, true);
         self.t += dt;
         self.elapsed += dt;
         self.vit.tick(dt);
@@ -669,7 +673,7 @@ pub const Mimic = struct {
         }
         {
             const off = mathx.scaleV(mathx.subV(self.rest[HEAD], self.rest[NECK3]), grow);
-            const headRot = mul3(rx(pitch * 0.4), ry(yaw * 0.25), rz(0));
+            const headRot = mul3(rx(pitch * 0.4), ry(yaw * 0.25), rz(7 * art.glance(self.elapsed * 0.9, self.seed) * up * (1 - dk)));
             wx[HEAD] = mul(mul(headRot, tr(off.x, off.y, off.z)), wx[NECK3]);
         }
                 // THE CHEST ON THE GROUND IS EXACTLY THE PROP: the box's own frame, on the ground, facing the way it was posted.
@@ -721,18 +725,20 @@ pub const Hoard = struct {
         return foe.anyParried(self.liveConst());
     }
     pub fn update(self: *Hoard, dt: f32, hero: rl.Vector3, bounds: f32, blade: foe.Blade) ?foe.Blow {
+        const blow = foe.groupBlow(self.live(), dt, hero, bounds, blade);
         var nearest = mathx.Nearest.within(chestmod.REACH);
         for (self.live(), 0..) |*m, i| {
-            if (m.asleep() and m.alive()) nearest.offer(i, m.pos, hero);
+            if (m.canWake()) nearest.offer(i, m.pos, hero);
         }
         self.near = nearest.best;
-        return foe.groupBlow(self.live(), dt, hero, bounds, blade);
+        return blow;
     }
     /// Y on the box: it comes up. True if there was one to wake.
     pub fn wakeNear(self: *Hoard) bool {
         const i = self.near orelse return false;
-        self.band[i].wake();
         self.near = null;
+        if (!self.band[i].canWake()) return false;
+        self.band[i].wake();
         return true;
     }
     pub fn draw(self: *const Hoard, scene: ?*gfx.Scene) void {
@@ -776,7 +782,7 @@ pub const Hoard = struct {
 };
 
 fn glowMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     const hx = village.CHEST_HALF_X + 0.010;
     const hz = village.CHEST_HALF_Z + 0.010;
     b.setMat(.plain);
@@ -788,7 +794,7 @@ fn glowMesh(shader: rl.Shader) rl.Model {
 }
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x1C01);
     b.setMat(.plain);
     b.addBlob(v3(0, 0, 0), v3(0.26, 0.16, 0.30), 5, 10, BONE);
@@ -806,7 +812,7 @@ fn pelvisMesh() rl.Mesh {
 }
 
 fn thighMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     const len = ROOT_Y - 0.06 - KNEE_Y;
     b.addBlob(v3(0, 0.01, 0), v3(0.07, 0.06, 0.07), 4, 8, BONE);
@@ -815,7 +821,7 @@ fn thighMesh(side: f32) rl.Mesh {
 }
 
 fn shinMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0x1C05 else 0x1C06);
     b.setMat(.plain);
     b.addBlob(v3(0, 0.01, 0), v3(0.05, 0.045, 0.05), 4, 7, BONE_DK);
@@ -830,12 +836,19 @@ fn shinMesh(side: f32) rl.Mesh {
 }
 
 fn vertebraMesh(i: u32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(0x1C10 + i);
     b.setMat(.plain);
     const r = 0.085 - 0.008 * @as(f32, @floatFromInt(i));
     b.addBlob(v3(0, 0, 0), v3(r, r * 0.8, r * 0.9), 5, 9, BONE);
-    b.addCapsule(v3(0, 0, 0), v3(0, NECK_STEP * 0.6, 0.02), r * 0.55, r * 0.5, 7, BONE_DK);
+    const joint = NECK0 + i;
+    const tip = mathx.subV(REST[joint + 1], REST[joint]);
+    b.addCapsule(mathx.zero3, tip, r * 0.65, r * 0.54, 9, BONE_DK);
+    b.addBlob(mathx.scaleV(tip, 0.72), v3(r * 0.94, r * 0.52, r * 0.81), 6, 10, BONE);
+    for ([_]f32{ -1, 1 }) |side| {
+        const root = v3(side * r * 0.56, 0, r * 0.49);
+        b.addCapsule(root, mathx.addV(root, tip), 0.013, 0.010, 7, GUM);
+    }
     inline for (.{ 1.0, -1.0 }) |side| {
         const out = (0.10 + rng.range(-0.02, 0.03));
         b.addCapsule(v3(0, NECK_STEP * 0.3, 0), v3(side * out, NECK_STEP * 0.36, -0.03), 0.018, 0.010, 5, BONE_LT);
@@ -845,7 +858,7 @@ fn vertebraMesh(i: u32) rl.Mesh {
 }
 
 fn throatMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addBlob(v3(0, -HEAD_LIFT * 0.5, 0.02), v3(0.16, HEAD_LIFT * 0.55, 0.16), 5, 9, BONE_DK);
     b.addCapsule(v3(0, -HEAD_LIFT, 0), v3(0, 0.04, 0), 0.09, 0.14, 8, BONE);
@@ -859,14 +872,14 @@ fn throatMesh() rl.Mesh {
 
 /// The teeth round the box's mouth, with the gum they grow from. Authored at full height; the wake scales them up out of nothing.
 fn fangsMesh(dir: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (dir > 0) 0x1C20 else 0x1C21);
     const hx = village.CHEST_HALF_X;
     const hz = village.CHEST_HALF_Z;
     // On the LID bone the fangs hang off the lid's front edge, which is at +2 hz along its own frame; on the carcase they stand on the front and side rims.
     const rimZ: f32 = if (dir > 0) hz else hz * 2.0;
     b.setMat(.skin);
-    b.addCube(v3(0, dir * 0.02, rimZ - 0.04), v3(hx * 2.0 - 0.08, 0.05, 0.06), GUM);
+    b.addCapsule(v3(-hx + 0.06, dir * 0.02, rimZ - 0.04), v3(hx - 0.06, dir * 0.02, rimZ - 0.04), 0.035, 0.030, 10, GUM);
     b.setMat(.plain);
     var i: u32 = 0;
     while (i < 9) : (i += 1) {
@@ -889,6 +902,20 @@ fn fangsMesh(dir: f32) rl.Mesh {
     return b.toMesh();
 }
 
+
+test "a chest outside its hour neither glows nor offers to open" {
+    var h = Hoard{ .model = undefined, .n = 1 };
+    const m = &h.band[0];
+    m.* = Mimic.spawn(mathx.zero3, 0, 1, 0.3);
+    const hero = mathx.ground(0, 1);
+    _ = h.update(1.0 / 60.0, hero, 400, .{});
+    try std.testing.expect(h.near != null);
+    m.leash.win.in = 0;
+    try std.testing.expect(!h.wakeNear());
+    _ = h.update(1.0 / 60.0, hero, 400, .{});
+    try std.testing.expect(h.near == null and m.asleep());
+    try std.testing.expectEqual(@as(f32, 0), m.glowAmt());
+}
 
 test "ASLEEP IT IS A CHEST: on the ground, hidden from the lock, glowing, and the prompt is a chest's" {
     var h = Hoard{ .model = undefined };

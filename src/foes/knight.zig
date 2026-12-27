@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -3276,7 +3277,7 @@ pub const Knight = struct {
         ));
 
         if (!dead and !self.floored()) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, 0, HIPL, KNEEL, HIPR, KNEER, solePatches);
+            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, 0, solePatches);
         }
         self.poseUpper(&wx, stun, dead, prot, bodyPitch);
         if (!dead and !self.floored()) {
@@ -3342,7 +3343,7 @@ pub const Knight = struct {
         setLocal(wx, SKULL, rest, mul3(
             rx(self.headPitch * 0.6 - 28.0 * stun + 18.0 * dk),
             ry(self.headYaw - self.twist * 0.3),
-            rz(wonk + 10.0 * dk - 1.3 * mathx.sinf(std.math.tau * self.phase - 0.5) * self.moving),
+            rz(wonk + 2.6 * art.glance(self.elapsed * 0.45, self.seed) * (1 - dk) + 10.0 * dk - 1.3 * mathx.sinf(std.math.tau * self.phase - 0.5) * self.moving),
         ));
 
         if (dead) {
@@ -3695,7 +3696,7 @@ pub const Vigil = struct {
     }
     pub fn boss(self: *const Vigil, hero: rl.Vector3) ?usize {
         for (self.liveConst(), 0..) |*k, i| {
-            if (!k.alive()) continue;
+            if (!k.alive() or foe.offField(k)) continue;
             if (k.leash.roused() or mathx.distXZ(k.pos, hero) <= AGGRO_R) return i;
         }
         return null;
@@ -3768,7 +3769,7 @@ fn shade(c: rl.Color, d: f32) rl.Color {
 
 
 fn pelvisMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(4201);
     b.setMat(PLATE);
     b.addRoundBox(v3(0, 0.036 * H, 0), v3(0.216 * H, 0.150 * H, 0.180 * H), 0.048 * H, 3, 11, IRON_DK);
@@ -3803,7 +3804,7 @@ fn pelvisMesh() rl.Mesh {
 }
 
 fn lumbarMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(4229);
     b.setMat(PLATE);
     b.addRoundBox(v3(0, 0.056 * H, -0.008 * H), v3(0.190 * H, 0.150 * H, 0.164 * H), 0.055 * H, 3, 11, IRON_DK);
@@ -3825,7 +3826,7 @@ const CUIRASS_SIZE = v3(0.318 * H, 0.176 * H, 0.208 * H);
 pub const CHEST_FRONT_Z = CUIRASS_C.z + CUIRASS_SIZE.z * 0.5;
 
 fn cuirassMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(4243);
     b.setMat(PLATE);
     b.addRoundBox(CUIRASS_C, CUIRASS_SIZE, 0.072 * H, 4, 12, IRON);
@@ -3934,7 +3935,7 @@ fn cuirassMesh() rl.Mesh {
 }
 
 fn gorgetMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.plain);
     b.addCylinder(v3(0, -0.006 * H, 0), v3(0, 0.052 * H, 0), 0.040 * H, 0.036 * H, 8, BONE_DK);
     b.addCylinder(v3(0, 0.002 * H, -0.002 * H), v3(0, 0.048 * H, -0.002 * H), 0.070 * H, 0.062 * H, 11, IRON);
@@ -3944,16 +3945,22 @@ fn gorgetMesh() rl.Mesh {
 }
 
 fn helmMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(4271);
     b.setMat(PLATE);
     b.addBlob(v3(0, 0.018 * H, 0.002 * H), v3(0.048 * H, 0.066 * H, 0.053 * H), 8, 14, IRON);
+    for ([_]f32{ -1, 1 }) |s| {
+        const brow = v3(s * 0.041 * H, 0.055 * H, 0.036 * H);
+        const spur = v3(s * 0.066 * H, (0.137 + 0.015 * s) * H, -0.030 * H);
+        b.addCapsule(v3(0, 0.035 * H, 0.052 * H), brow, 0.006 * H, 0.009 * H, 8, BRASS);
+        art.plume(&b, brow, v3(s * 0.067 * H, 0.082 * H, 0.007 * H), spur, v3(0, 0.006 * H, 0.019 * H), IRON_MD, BRASS);
+    }
     b.addDome(v3(0, 0.058 * H, 0.000 * H), v3(0, 1, 0), 0.047 * H, 12, IRON_DK);
     for ([_]f32{ -1, 1 }) |sx| {
         const ox = sx * 0.021 * H;
         const oy = 0.026 * H + sx * 0.002 * H;
         b.addBlob(v3(ox, oy, 0.041 * H), v3(0.016 * H, 0.015 * H, 0.014 * H), 6, 10, SOCKET);
-        b.addBlob(v3(ox, oy, 0.045 * H), v3(0.010 * H, 0.009 * H, 0.006 * H), 5, 9, EMBER);
+        b.addBlob(v3(ox, oy, 0.054 * H), v3(0.010 * H, 0.006 * H, 0.005 * H), 5, 9, EMBER);
     }
     b.addCapsule(v3(0, 0.046 * H, 0.045 * H), v3(0, 0.008 * H, 0.048 * H), 0.008 * H, 0.006 * H, 7, IRON_MD);
     b.addBlob(v3(0, 0.004 * H, 0.043 * H), v3(0.009 * H, 0.011 * H, 0.008 * H), 5, 9, SOCKET);
@@ -3994,7 +4001,7 @@ fn helmMesh() rl.Mesh {
 }
 
 fn thighMesh(side: f32, seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     const len = REST[HIPL].y - REST[KNEEL].y;
     b.setMat(PLATE);
@@ -4007,7 +4014,7 @@ fn thighMesh(side: f32, seed: u64) rl.Mesh {
 }
 
 fn shinMesh(seed: u64) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     const len = REST[KNEEL].y - REST[ANKL].y;
     b.setMat(PLATE);
@@ -4019,7 +4026,7 @@ fn shinMesh(seed: u64) rl.Mesh {
 }
 
 fn footMesh(side: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(4283);
     b.setMat(PLATE);
     b.addRoundBox(v3(0, -0.016 * H, 0.052 * H), v3(0.126 * H, 0.050 * H, 0.238 * H), 0.024 * H, 3, 10, IRON);
@@ -4035,7 +4042,7 @@ fn footMesh(side: f32) rl.Mesh {
 }
 
 fn upperArmMesh(side: f32, big: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 4297 else 4327);
     const len = REST[SHL].y - REST[ELL].y;
     b.setMat(PLATE);
@@ -4045,7 +4052,7 @@ fn upperArmMesh(side: f32, big: f32) rl.Mesh {
 }
 
 fn forearmMesh(side: f32, big: f32) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 4337 else 4349);
     const len = REST[ELL].y - REST[WRL].y;
     b.setMat(PLATE);
@@ -4056,7 +4063,7 @@ fn forearmMesh(side: f32, big: f32) rl.Mesh {
 }
 
 fn gauntletMesh(off: bool) rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(if (off) 4357 else 4363);
     b.setMat(PLATE);
     b.addRoundBox(v3(0, FIST_Y * 0.5, FIST_Z), v3(0.062 * H, 0.070 * H, 0.058 * H), 0.020 * H, 3, 10, IRON);
@@ -4076,7 +4083,7 @@ fn gauntletMesh(off: bool) rl.Mesh {
 }
 
 fn swordMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(4373);
     const fy = FIST_Y;
     const fz = FIST_Z;
@@ -4195,7 +4202,7 @@ fn arcAt(a: f32, y: f32, out: f32) rl.Vector3 {
 }
 
 fn shieldMesh() rl.Mesh {
-    var b = Builder.init();
+    var b = Builder.figure();
     var rng = mathx.Rng.init(4391);
     b.setMat(PLATE);
     {
@@ -4276,6 +4283,22 @@ fn shieldMesh() rl.Mesh {
     b.addCapsule(arcAt(-SH_ARC_R, topAt(-SH_ARC_R) - 0.010 * H, 0.004 * H), arcAt(-SH_ARC_R, -SH_BOT + 0.050 * H, 0.004 * H), 0.015 * H, 0.012 * H, 8, IRON_LT);
     b.addCapsule(arcAt(SH_ARC_L, topAt(SH_ARC_L) - 0.010 * H, 0.004 * H), arcAt(SH_ARC_L, -SH_BOT + 0.024 * H, 0.004 * H), 0.015 * H, 0.012 * H, 8, if (rng.float() < 0.5) RUST else IRON_LT);
     const cross = arcAt(0.02, -0.075 * H, SH_STAVE_PROUD + 0.016 * H);
+    b.setMat(.gilt);
+    b.addBlob(arcAt(0.02, cross.y, SH_STAVE_PROUD + 0.040 * H), v3(0.064 * H, 0.064 * H, 0.026 * H), 8, 19, BRASS);
+    b.addBlob(arcAt(0.02, cross.y, SH_STAVE_PROUD + 0.055 * H), v3(0.048 * H, 0.048 * H, 0.027 * H), 8, 19, SH_FIELD);
+    for (0..24) |j| {
+        const a = std.math.tau * @as(f32, @floatFromInt(j)) / 24.0;
+        const t = a + std.math.tau / 24.0;
+        const rim = SH_STAVE_PROUD + 0.027 * H;
+        const p = arcAt(0.02 + @cos(a) * 0.20, cross.y + @sin(a) * 0.092 * H, rim);
+        const q = arcAt(0.02 + @cos(t) * 0.20, cross.y + @sin(t) * 0.092 * H, rim);
+        b.addCapsule(p, q, 0.006 * H, 0.006 * H, 7, BRASS);
+        if (j % 6 != 0) {
+            const ray: f32 = if (j % 2 == 0) 1.94 else 1.41;
+            b.addCapsule(p, arcAt(0.02 + @cos(a) * 0.20 * ray, cross.y + @sin(a) * 0.092 * H * ray, rim), 0.010 * H, 0.002 * H, 6, BRASS);
+        }
+    }
+    b.setMat(PLATE);
     {
         var cs: usize = 0;
         while (cs < SH_STAVES) : (cs += 1) {

@@ -596,6 +596,7 @@ test {
     _ = @import("play/pickup.zig");
     _ = @import("play/award.zig");
     _ = @import("foes/foe.zig");
+    _ = @import("foes/foeart.zig");
     _ = @import("foes/foestat.zig");
     _ = @import("foes/behave.zig");
     _ = @import("gfx/elemfx.zig");

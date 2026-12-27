@@ -1,3 +1,4 @@
+const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -6,7 +7,7 @@ const combat = @import("../play/combat.zig");
 const foe = @import("foe.zig");
 const wf = @import("../world/worldfmt.zig");
 const sfx = @import("../core/audio.zig");
-const art = @import("../props/propart.zig");
+const propart = @import("../props/propart.zig");
 
 const v3 = mathx.v3;
 const rgba = mathx.rgba;
@@ -53,8 +54,8 @@ const GILL = rgba(150, 132, 128, 255);
 const FLESH = rgba(52, 42, 40, 255);
 const FLESH_DK = rgba(31, 25, 25, 255);
 // The warm half of the Mycelian light, the Bloom's own (`propart`): a retune there has to move the golem with it.
-const MOTE = art.BLOOM_GLOW;
-const CORE = art.BLOOM_CORE;
+const MOTE = propart.BLOOM_GLOW;
+const CORE = propart.BLOOM_CORE;
 const DISSOLVE = foe.Dissolve{ .rate = 54.0, .spread = 1.25, .rise = 0.70, .flake = MOTE };
 
 
@@ -478,7 +479,7 @@ pub const Golem = struct {
         );
         const swing = mathx.sinf(self.phase * std.math.tau) * 16.0 * self.moving;
         const breatheLate = (mathx.sinf(self.elapsed * 0.9 - 0.8 + self.seed * 5.0) * 0.9 + mathx.sinf(self.elapsed * 0.43 - 0.5 + self.seed * 8.3) * 0.7) * still;
-        self.limb(&wx, CAP, rx(-12.0 * rear + 24.0 * fold + 16.0 * lob + 2.1 * breatheLate));
+        self.limb(&wx, CAP, mul(rx(-12.0 * rear + 24.0 * fold + 16.0 * lob + 2.1 * breatheLate), mathx.rz(4.5 * breatheLate - 3.0 * breathe)));
         self.limb(&wx, ARML, rx(swing - 28.0 * rear + 58.0 * fold + 74.0 * lob));
         self.limb(&wx, ARMR, rx(-swing - 28.0 * rear + 58.0 * fold + 74.0 * lob));
         self.limb(&wx, LEGL, rx(-swing * 0.7));
@@ -544,7 +545,8 @@ fn buildBone(b: *Builder, i: usize) void {
         },
         CAP => {
             b.setMat(.skin);
-            b.addBlob(v3(0, 0.04 * H, 0), v3(CAP_R, 0.20 * H, CAP_R * 0.95), 13, 10, CAP_COL);
+            art.mottled(b, v3(0, 0.04 * H, 0), v3(CAP_R, 0.20 * H, CAP_R * 0.95), 17, 30, CAP_DK, CAP_COL, 9);
+            art.ruff(b, v3(0, 0.025 * H, 0), CAP_R * 0.81, CAP_R * 0.76, CAP_DK, GILL, .{ .count = 33, .seed = 19, .reach = CAP_R * 0.16, .fall = 0.158 * H, .width = 0.029 * H });
             b.addBlob(v3(0, 0.15 * H, 0), v3(CAP_R * 0.66, 0.12 * H, CAP_R * 0.64), 10, 8, CAP_DK);
             b.addBlob(v3(0, -0.04 * H, 0), v3(CAP_R * 0.88, 0.030 * H, CAP_R * 0.84), 10, 9, GILL);
             var k: u32 = 0;
@@ -552,7 +554,7 @@ fn buildBone(b: *Builder, i: usize) void {
                 const a = @as(f32, @floatFromInt(k)) / 14.0 * std.math.tau + rng.range(-0.12, 0.12);
                 const rr = CAP_R * rng.range(0.55, 0.92);
                 const s = rng.range(0.020, 0.048) * H;
-                b.addBlob(v3(mathx.cosf(a) * rr, 0.09 * H, mathx.sinf(a) * rr), v3(s, s * 0.7, s), 5, 5, CAP_DK);
+                b.addBlob(v3(mathx.cosf(a) * rr, (0.037 + 0.195 * @sqrt(1 - (rr / CAP_R) * (rr / CAP_R))) * H, mathx.sinf(a) * rr * 0.95), v3(s, s * 0.49, s), 6, 9, GILL);
             }
             b.setMat(.plain);
             b.addBlob(v3(0, -0.06 * H, 0), v3(CAP_R * 0.46, 0.026 * H, CAP_R * 0.44), 9, 8, MOTE);
@@ -591,7 +593,7 @@ pub const Model = struct {
     pub fn build(shader: rl.Shader) Model {
         var mesh: [N]rl.Mesh = undefined;
         for (0..N) |i| {
-            var b = Builder.init();
+            var b = Builder.figure();
             buildBone(&b, i);
             mesh[i] = b.toMesh();
         }
@@ -603,7 +605,7 @@ pub const Model = struct {
 pub const CAP_N: usize = wf.MAX_PER_KIND;
 
 pub fn sacMesh(shader: rl.Shader) rl.Model {
-    var b = Builder.init();
+    var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(mathx.zero3, v3(0.20, 0.17, 0.22), 8, 10, CAP_COL);
     b.addBlob(v3(0, -0.05, -0.03), v3(0.13, 0.10, 0.14), 7, 8, CAP_DK);

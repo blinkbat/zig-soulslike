@@ -728,10 +728,7 @@ test "EVERY PLACEABLE CLIFF HAS A SEAT IN FRONT OF ITS ORIGIN — the piece plan
 test "A RAW PLACEMENT READS RED IN METRES AND THE CONFORM BRUSH SEATS IT GREEN — the bench, before and after" {
     const m = try benchMap();
     defer std.testing.allocator.destroy(m);
-    std.fs.cwd().access(BENCH, .{}) catch |err| {
-        if (err != error.FileNotFound) return err;
-        try wf.save(BENCH, m);
-    };
+    try wf.ensureBench(BENCH, m);
     const e = try benchEnv(m);
     defer std.testing.allocator.destroy(e);
     const cell = m.heightStep();

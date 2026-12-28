@@ -181,9 +181,12 @@ const BELL_DRAG: f32 = 5.2;
 const BELL_HAUL: f32 = 52.0;
 /// CLEAR OF THE BACK, OR IT IS A LUMP: -0.215 H hangs the crown a hand's breadth off the spine.
 const BELL_AT = v3(0, 0.052 * H, -0.215 * H);
-const CLAPPER_LAG: f32 = 1.35;
 const BELL_R: f32 = 0.150 * H;
 const BELL_DROP: f32 = 0.235 * H;
+const CLAPPER_PIN = v3(0, -BELL_DROP * 0.20, 0);
+const CLAPPER_END = v3(0, -BELL_DROP * 0.78, 0);
+const JAW_PIN = v3(0, -0.016 * H, 0.025 * H);
+const JAW_TIP = v3(0, -0.036 * H, 0.066 * H);
 
 
 /// Stature in shares of the hero's; 0.20 H is 0.65 m.
@@ -195,7 +198,8 @@ const G_ARML = 3;
 const G_ARMR = 4;
 const G_LEGL = 5;
 const G_LEGR = 6;
-const G_N = 7;
+const G_SCARF = 7;
+const G_N = 8;
 
 /// In the BELL's own frame: the crown blob rises `BELL_R * 0.30` off the bell's origin, and `G_REST[G_RUMP]` lifted the whole thing 0.3 m clear of the bronze.
 const G_SEAT: f32 = BELL_R * 0.30 + 0.008 * H;
@@ -211,6 +215,7 @@ const G_REST = [G_N]rl.Vector3{
     v3(-0.15 * G_H, 0.34 * G_H, 0.03 * G_H),
     v3(0.11 * G_H, -0.04 * G_H, 0.05 * G_H),
     v3(-0.11 * G_H, -0.04 * G_H, 0.05 * G_H),
+    v3(0.11 * G_H, 0.39 * G_H, -0.091 * G_H),
 };
 
 /// In the arm bone's own frame. THREE things read it — the fist mesh, the glow sunk into it, and `sparkWorld`; a muzzle that disagrees with the picture is a bolt out of clear air.
@@ -271,6 +276,7 @@ const Rider = struct {
 pub const Model = struct {
     bone: [N]rl.Mesh,
     bell: rl.Mesh,
+    jaw: rl.Mesh,
     gremlin: [G_N]rl.Mesh,
     mat: rl.Material,
 
@@ -303,7 +309,8 @@ pub const Model = struct {
         gremlin[G_ARMR] = gArmMesh(-1.0);
         gremlin[G_LEGL] = gLegMesh(1.0);
         gremlin[G_LEGR] = gLegMesh(-1.0);
-        return .{ .bone = bone, .bell = bellMesh(), .gremlin = gremlin, .mat = mat };
+        gremlin[G_SCARF] = gScarfMesh();
+        return .{ .bone = bone, .bell = bellMesh(), .jaw = jawMesh(), .gremlin = gremlin, .mat = mat };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
@@ -311,6 +318,7 @@ pub const Model = struct {
     pub fn draw(self: *const Model, h: *const Hollow) void {
         for (0..N) |i| rl.drawMesh(self.bone[i], self.mat, h.xf[i]);
         rl.drawMesh(self.bell, self.mat, h.bellXf());
+        rl.drawMesh(self.jaw, self.mat, h.jawXf);
         for (0..G_N) |i| rl.drawMesh(self.gremlin[i], self.mat, h.gxf[i]);
     }
 };
@@ -338,6 +346,7 @@ pub const Hollow = struct {
     sparksOut: u8 = 0,
 
     bell: anim.Spring = .{},
+    jaw: anim.Spring = .{},
     bellAng: f32 = 0,
     rider: Rider = .{},
 
@@ -378,6 +387,7 @@ pub const Hollow = struct {
 
     xf: [N]rl.Matrix = undefined,
     bellMat: rl.Matrix = undefined,
+    jawXf: rl.Matrix = undefined,
     gxf: [G_N]rl.Matrix = undefined,
     rest: [N]rl.Vector3 = undefined,
 
@@ -633,6 +643,7 @@ pub const Hollow = struct {
 
         heromod.advanceGait(&self.phase, &self.moving, &self.fwdB, &self.latB, &self.speedS, dt, movedDist / self.scale, moveSpeed, moveYaw, self.facing);
         self.tickBell(dt);
+        _ = self.jaw.step(self.jawTarget(), 2900, 0.67, dt);
         self.tickRider(dt);
         self.pose();
     }
@@ -800,6 +811,19 @@ pub const Hollow = struct {
         return foe.strokeAmt(self.t, TOLL_WIND, 0.92, TOLL_SWING, TOLL_RECOVER, 0.75);
     }
 
+    fn jawTarget(self: *const Hollow) f32 {
+        if (self.state != .bite) return if (self.state == .dead) 19 else 0;
+        const hit = BITE_WIND + BITE_STRIKE * BITE_IMPACT_K;
+        return anim.keyAt(&.{
+            .{ .t = 0, .v = 0 },
+            .{ .t = 0.72 * BITE_WIND, .v = 44, .ease = .decel },
+            .{ .t = BITE_WIND, .v = 44, .ease = .hold },
+            .{ .t = hit - 0.038, .v = 0, .ease = .accel },
+            .{ .t = hit + 0.068, .v = 9, .ease = .decel },
+            .{ .t = hit + 0.32, .v = 0 },
+        }, self.t);
+    }
+
     pub fn pose(self: *Hollow) void {
         if (!foe.posed(self)) return;
         const fs = foe.rigScale(self.scale, self.fade);
@@ -834,11 +858,14 @@ pub const Hollow = struct {
         if (!dead) {
             heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
-            heromod.deadLegs(&wx, self.rest, dk);
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink, self.facing, dk);
         }
         self.poseUpper(&wx, waist, bite, toll, stun, dk, pel.prot, lumber, breathe);
         self.xf = wx;
-        self.bellMat = hungOnChest(self.xf[CHEST], self.bellAng);
+        self.jawXf = mathx.placeAt(JAW_PIN, mul(tr(0, -JAW_PIN.y, -JAW_PIN.z), rx(self.jaw.v)), wx[SKULL]);
+        self.bellMat = mathx.placeAt(BELL_AT, rx(-0.42 * self.bellAng), wx[CHEST]);
+        const lag = mathx.clampF(self.bell.vel * 0.09, -23, 23);
+        self.xf[CLAPPER] = mathx.placeAt(CLAPPER_PIN, mul(tr(0, -CLAPPER_PIN.y, 0), rx(lag)), self.bellMat);
         self.poseGremlin(fs, dead, dk);
     }
 
@@ -873,6 +900,10 @@ pub const Hollow = struct {
             );
         }
         heromod.setJoint(&g, &G_REST, G_TORSO, G_RUMP, mul(rx(stoop * 0.55), rz(fidget * 0.5)));
+        heromod.setJoint(&g, &G_REST, G_SCARF, G_TORSO, mul(
+            rx(8 + 16 * swing - 21 * flung + fidget * 1.9),
+            ry(-16 - 26 * swing + fidget * 2.7),
+        ));
         heromod.setJoint(&g, &G_REST, G_HEAD, G_TORSO, mul3(
             rx(stoop * 0.45 - 30.0 * aim + 24.0 * dead_k),
             ry(fidget * 1.6 + (if (dead or !seated) 0 else 18 * art.glance(self.elapsed * 1.2, self.seed)) * (1 - aim)),
@@ -919,10 +950,6 @@ pub const Hollow = struct {
         return 0;
     }
 
-    fn hungOnChest(chest: rl.Matrix, ang: f32) rl.Matrix {
-        return mul(mul(tr(BELL_AT.x, BELL_AT.y, BELL_AT.z), rx(ang)), chest);
-    }
-
     fn poseUpper(
         self: *Hollow,
         wx: *[N]rl.Matrix,
@@ -947,7 +974,7 @@ pub const Hollow = struct {
         setLocal(wx, NECK, rest, rx(-14.0 * bite + 8.0 * dk - 6.0 * stun));
         setLocal(wx, SKULL, rest, mul3(
             rx(-22.0 * bite + 16.0 * dk - 24.0 * stun + 3.0 * breathe),
-            ry(-0.5 * prot - twist * 0.25),
+            ry(-0.5 * prot - twist * 0.25 + 7 * art.glance(self.elapsed * 0.42, self.seed) * (1 - bite) * (1 - dk)),
             rz(wonk),
         ));
 
@@ -960,7 +987,6 @@ pub const Hollow = struct {
             setLocal(wx, el, rest, rx(-(26.0 + 10.0 * @abs(s) * 0.1)));
             setLocal(wx, wr, rest, rz(side * 6.0));
         }
-        wx[CLAPPER] = hungOnChest(wx[CHEST], self.bellAng * CLAPPER_LAG);
     }
 };
 
@@ -1076,6 +1102,18 @@ fn gRumpMesh() rl.Mesh {
     return b.toMesh();
 }
 
+const G_RED = rgba(91, 24, 13, 255);
+const G_HEM = rgba(53, 10, 6, 255);
+
+fn gScarfMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.cloth);
+    b.addBlob(mathx.zero3, v3(0.063 * G_H, 0.05 * G_H, 0.052 * G_H), 6, 10, G_RED);
+    art.plume(&b, mathx.zero3, v3(0.13 * G_H, 0.07 * G_H, -0.24 * G_H), v3(0.04 * G_H, -0.22 * G_H, -0.49 * G_H), v3(0.052 * G_H, 0.016 * G_H, 0), G_RED, G_HEM);
+    art.plume(&b, mathx.zero3, v3(-0.02 * G_H, -0.03 * G_H, -0.19 * G_H), v3(-0.13 * G_H, -0.20 * G_H, -0.34 * G_H), v3(0.041 * G_H, 0.024 * G_H, 0), G_HEM, G_RED);
+    return b.toMesh();
+}
+
 fn gTorsoMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0xB402);
@@ -1093,8 +1131,11 @@ fn gTorsoMesh() rl.Mesh {
             G_HIDE_DK,
         );
     }
-    b.setMat(.leather);
-    b.addBox(v3(0.04 * G_H, 0.10 * G_H, 0.09 * G_H), v3(0.15 * G_H, 0.13 * G_H, 0), v3(-0.05 * G_H, 0.06 * G_H, 0), v3(0, 0, 0.03 * G_H), STRAP);
+    b.setMat(.cloth);
+    b.addBlob(v3(0, 0.161 * G_H, 0.015 * G_H), v3(0.203 * G_H, 0.079 * G_H, 0.19 * G_H), 8, 14, G_RED);
+    b.addBlob(v3(0, 0.123 * G_H, 0.025 * G_H), v3(0.185 * G_H, 0.056 * G_H, 0.181 * G_H), 7, 14, G_HEM);
+    b.setMat(.gilt);
+    b.addBlob(v3(-0.065 * G_H, 0.129 * G_H, 0.191 * G_H), v3(0.041 * G_H, 0.048 * G_H, 0.024 * G_H), 6, 9, BRONZE_LIP);
     return b.toMesh();
 }
 
@@ -1182,8 +1223,8 @@ fn chestMesh() rl.Mesh {
     b.setMat(.leather);
     for ([_]f32{ 1, -1 }) |side| {
         const path = [_][3]f32{
-            .{ 0.045, 0.091, -0.172 }, .{ 0.078, 0.142, -0.078 },
-            .{ 0.104, 0.143, -0.010 }, .{ 0.092, 0.110, 0.060 },
+            .{ 0.045, 0.091, -0.172 }, .{ 0.078, 0.115, -0.078 },
+            .{ 0.104, 0.105, -0.010 }, .{ 0.092, 0.088, 0.060 },
             .{ 0.082, 0.049, 0.119 }, .{ 0.061, 0.009, 0.134 },
             .{ 0.027, -0.051, 0.109 }, .{ 0, -0.071, 0.079 },
         };
@@ -1214,18 +1255,36 @@ fn skullMesh() rl.Mesh {
     b.addBlob(v3(0, 0.030 * H, 0.026 * H), v3(0.048 * H, 0.014 * H, 0.026 * H), 4, 8, HIDE_LT);
     b.addBlob(v3(0.040 * H, -0.010 * H, 0.030 * H), v3(0.026 * H, 0.024 * H, 0.024 * H), 4, 7, HIDE);
     b.addBlob(v3(-0.038 * H, -0.012 * H, 0.032 * H), v3(0.023 * H, 0.021 * H, 0.022 * H), 4, 7, HIDE);
-    b.addBlob(v3(0, -0.044 * H, 0.028 * H), v3(0.036 * H, 0.020 * H, 0.028 * H), 4, 7, HIDE_DK);
-    b.addCapsule(v3(-0.034 * H, -0.026 * H, 0.030 * H), v3(0.034 * H, -0.028 * H, 0.030 * H), 0.022 * H, 0.022 * H, 7, HIDE_DK);
-    b.addBlob(v3(0, -0.024 * H, 0.062 * H), v3(0.032 * H, 0.020 * H, 0.020 * H), 4, 7, HIDE_DK);
+    b.addBlob(v3(0, -0.011 * H, 0.054 * H), v3(0.039 * H, 0.016 * H, 0.021 * H), 8, 13, HIDE_DK);
     var i: u32 = 0;
     while (i < 6) : (i += 1) {
         const x = -0.026 * H + 0.0104 * H * @as(f32, @floatFromInt(i));
         const len = 0.014 * H * rng.range(0.6, 1.25);
-        b.addCapsule(v3(x, -0.012 * H, 0.058 * H), v3(x, -0.012 * H - len, 0.060 * H), 0.0042 * H, 0.0022 * H, 4, BONE);
-        b.addCapsule(v3(x, -0.032 * H, 0.056 * H), v3(x, -0.032 * H + len * 0.8, 0.058 * H), 0.0040 * H, 0.0020 * H, 4, BONE_DK);
+        b.addCapsule(v3(x, -0.012 * H, 0.069 * H), v3(x, -0.012 * H - len, 0.078 * H), 0.0042 * H, 0.0022 * H, 4, BONE);
     }
-    b.addBlob(v3(0.026 * H, 0.014 * H, 0.038 * H), v3(0.012 * H, 0.010 * H, 0.008 * H), 3, 6, EYE);
-    b.addBlob(v3(-0.026 * H, 0.014 * H, 0.038 * H), v3(0.012 * H, 0.010 * H, 0.008 * H), 3, 6, EYE);
+    for ([_]f32{ -1, 1 }) |side| {
+        const socket = v3(side * 0.026 * H, 0.014 * H, 0.044 * H);
+        b.addBlob(socket, v3(0.017 * H, 0.013 * H, 0.010 * H), 7, 12, HIDE_DK);
+        b.addBlob(mathx.addV(socket, v3(0, 0, 0.008 * H)), v3(0.009 * H, 0.006 * H, 0.005 * H), 6, 10, EYE);
+        b.addCapsule(v3(side * 0.010 * H, 0.020 * H, 0.048 * H), v3(side * 0.041 * H, 0.030 * H, 0.035 * H), 0.009 * H, 0.011 * H, 9, HIDE_LT);
+    }
+    return b.toMesh();
+}
+
+fn jawMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.hide);
+    for ([_]f32{ -1, 1 }) |side| {
+        const at = v3(0.029 * side * H, 0, 0);
+        b.addCapsule(mathx.addV(at, JAW_PIN), mathx.addV(at, JAW_TIP), 0.016 * H, 0.009 * H, 9, HIDE_DK);
+    }
+    b.addBlob(JAW_TIP, v3(0.037 * H, 0.015 * H, 0.014 * H), 7, 11, HIDE_LT);
+    b.addCapsule(JAW_PIN, JAW_TIP, 0.019 * H, 0.011 * H, 9, rgba(35, 12, 12, 255));
+    var rng = mathx.Rng.init(0xC17);
+    for (0..5) |i| {
+        const at = mathx.addV(JAW_TIP, v3((@as(f32, @floatFromInt(i)) - 2) * 0.011 * H, 0.007 * H, 0));
+        b.addCapsule(at, mathx.addV(at, v3(0, rng.range(0.008, 0.014) * H, -0.002 * H)), 0.004 * H, 0.002 * H, 6, BONE_DK);
+    }
     return b.toMesh();
 }
 
@@ -1312,6 +1371,12 @@ fn bellMesh() rl.Mesh {
         const t = a + std.math.tau / 28.0;
         const p = v3(@sin(a) * r, 0, @cos(a) * r);
         const q = v3(@sin(t) * r, 0, @cos(t) * r);
+        if (j % 4 == 0) {
+            const top = v3(p.x * 0.73, -0.39 * BELL_DROP, p.z * 0.73);
+            const lip = v3(p.x * 0.80, -0.75 * BELL_DROP, p.z * 0.80);
+            b.addCapsule(top, lip, 0.026 * r, 0.018 * r, 7, BRONZE_LIP);
+            b.addBlob(lip, v3(0.055 * r, 0.082 * r, 0.055 * r), 7, 9, BRONZE_DK);
+        }
         var lo: [2]rl.Vector3 = undefined;
         for (profile, 0..) |row, i| {
             const y = -row[1] * BELL_DROP;
@@ -1337,8 +1402,8 @@ fn bellMesh() rl.Mesh {
 fn clapperMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.gilt);
-    b.addCapsule(v3(0, -BELL_DROP * 0.20, 0), v3(0, -BELL_DROP * 0.74, 0), 0.010 * H, 0.014 * H, 6, BRONZE_DK);
-    b.addBlob(v3(0, -BELL_DROP * 0.78, 0), v3(BELL_R * 0.30, BELL_R * 0.30, BELL_R * 0.30), 4, 8, BRONZE_LIP);
+    b.addCapsule(CLAPPER_PIN, CLAPPER_END, 0.010 * H, 0.014 * H, 8, BRONZE_DK);
+    b.addBlob(CLAPPER_END, v3(BELL_R * 0.30, BELL_R * 0.30, BELL_R * 0.30), 7, 12, BRONZE_LIP);
     return b.toMesh();
 }
 
@@ -1523,6 +1588,36 @@ test "THE BELL IS SPRUNG, NOT ASSIGNED — it overshoots the haul and settles ba
     std.debug.print("  …and rang through rest {d} times before settling to {d:.2} deg\n", .{ crossings, h.bellAng });
     try std.testing.expect(crossings >= 2);
     try std.testing.expect(@abs(h.bellAng) < 3.0);
+}
+
+test "the bell, clapper and rider's knot stay pinned through the full toll" {
+    var h = Hollow.spawn(mathx.zero3, 0, 1.2, 0.33);
+    h.debugToll();
+    const knot = mathx.subV(G_REST[G_SCARF], G_REST[G_TORSO]);
+    var excursion: f32 = 0;
+    for (0..150) |_| {
+        _ = h.update(1.0 / 60.0, v3(0, 0, 5), 200, .{});
+        try std.testing.expect(mathx.lenV(mathx.subV(h.bellWorld(), foe.markOn(h.bellMat, mathx.zero3))) < 1e-4);
+        try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(h.bellMat, CLAPPER_PIN), foe.markOn(h.xf[CLAPPER], CLAPPER_PIN))) < 1e-4);
+        try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(h.gxf[G_TORSO], knot), foe.markOn(h.gxf[G_SCARF], mathx.zero3))) < 1e-4);
+        excursion = @max(excursion, mathx.lenV(mathx.subV(foe.markOn(h.bellMat, CLAPPER_END), foe.markOn(h.xf[CLAPPER], CLAPPER_END))));
+    }
+    try std.testing.expect(excursion > 0.12 * BELL_R * h.scale and excursion < 0.4 * BELL_R * h.scale);
+}
+
+test "the lower jaw gapes through the wind and meets the upper teeth by impact" {
+    for ([_]f32{ 30, 60, 144 }) |hz| {
+        var h = Hollow.spawn(mathx.zero3, 0, 1.0, 0.3);
+        h.debugBite();
+        var gape: f32 = 0;
+        while (h.t < BITE_WIND + BITE_STRIKE * BITE_IMPACT_K) {
+            _ = h.update(1 / hz, v3(0, 0, 2), 200, .{});
+            try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(h.xf[SKULL], JAW_PIN), foe.markOn(h.jawXf, JAW_PIN))) < 1e-4);
+            gape = @max(gape, mathx.lenV(mathx.subV(foe.markOn(h.xf[SKULL], JAW_TIP), foe.markOn(h.jawXf, JAW_TIP))));
+        }
+        try std.testing.expect(gape > 0.029 * H * h.scale);
+        try std.testing.expect(@abs(h.jaw.v) < 9);
+    }
 }
 
 test "IT BITES ONCE PER GAPE, and only what is in front of it" {

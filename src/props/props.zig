@@ -1324,8 +1324,10 @@ const SHELL_DRESS: f32 = 1.6;
 /// A SHELL'S CULL SPHERE IS DERIVED, NOT PICKED: the diagonal of its own footprint plus that dressing, against its own crown. Three hand-picked radii
 /// are three numbers that stop tracking the first time a wall moves.
 fn shellBound(hw: f32, hl: f32, top: f32) f32 {
-    const x = hw + SHELL_DRESS;
-    const z = hl + SHELL_DRESS;
+    return footRadius(hw + SHELL_DRESS, hl + SHELL_DRESS, top);
+}
+
+fn footRadius(x: f32, z: f32, top: f32) f32 {
     return @sqrt(x * x + z * z + top * top);
 }
 
@@ -1832,7 +1834,7 @@ pub const INFO = [NK]Info{
     .{ .kind = .antlercoral, .build = coral.antlerCoralMesh, .bound = coral.ANTLER_H + 0.50, .top = coral.ANTLER_H + 0.30, .view = 260, .parts = circleParts(0.40, 0.90), .surf = .wood },
     .{ .kind = .floatsac, .build = coral.floatSacMesh, .bound = coral.FLOAT_Y + coral.FLOAT_R * 1.6, .top = coral.FLOAT_Y + coral.FLOAT_R * 1.3, .view = 320, .parts = circleParts(0.18, 0.30), .light = .{ .y = coral.FLOAT_LIGHT_Y, .col = v3(0.60, 0.28, 0.44), .radius = 8.0, .flicker = 0.06 }, .surf = .wood },
     .{ .kind = .floatshoal, .build = coral.floatShoalMesh, .bound = coral.SHOAL_TOP + 0.90, .top = coral.SHOAL_TOP + 0.60, .view = FAR, .parts = circleParts(0.30, 0.30), .light = .{ .y = coral.SHOAL_TOP * 0.72, .col = v3(0.58, 0.28, 0.46), .radius = 10.0, .flicker = 0.05 }, .surf = .wood },
-    .{ .kind = .hangcurtain, .build = coral.hangCurtainMesh, .bound = coral.HANG_H + 0.60, .top = coral.HANG_H + 0.30, .view = 340, .parts = &.{.{ .ax = -coral.HANG_SPAN * 0.5, .az = 0, .bx = -coral.HANG_SPAN * 0.5, .bz = 0, .r = 0.34, .h = 1.30 }}, .light = .{ .y = coral.HANG_LIGHT_Y, .col = v3(0.62, 0.30, 0.50), .radius = 7.5, .flicker = 0.07 }, .surf = .wood },
+    .{ .kind = .hangcurtain, .build = coral.hangCurtainMesh, .bound = footRadius(coral.HANG_SPAN * 0.5 + 0.36, 0.33, coral.HANG_TOP), .top = coral.HANG_TOP, .view = 340, .parts = &.{.{ .ax = -coral.HANG_SPAN * 0.5, .az = 0, .bx = -coral.HANG_SPAN * 0.5, .bz = 0, .r = 0.34, .h = 1.30 }}, .light = .{ .y = coral.HANG_LIGHT_Y, .col = v3(0.62, 0.30, 0.50), .radius = 7.5, .flicker = 0.07 }, .surf = .wood },
     .{ .kind = .puffballs, .build = fungus.puffballsMesh, .bound = fungus.PUFF_R * 1.2, .top = 0.62, .view = 150, .parts = circleParts(0.30, 0.30), .surf = .wood },
     .{ .kind = .deadfingers, .build = fungus.deadFingersMesh, .bound = 0.62, .top = fungus.FINGER_H + 0.08, .view = 130 },
     .{ .kind = .crustfungus, .build = fungus.crustFungusMesh, .bound = fungus.CRUST_R * 1.1, .top = 0.12, .view = 140, .flora = true, .casts = false },
@@ -1957,7 +1959,7 @@ pub const INFO = [NK]Info{
     } },
     .{ .kind = .palacehall, .build = palace.palaceHallMesh, .bound = 16.0, .top = palace.HALL_TOP, .view = FAR, .solid = true, .parts = &HALL_PARTS },
     .{ .kind = .emeraldvault, .build = palace.emeraldVaultMesh, .bound = 13.6, .top = palace.VAULT_TOP, .view = FAR, .solid = true, .parts = &VAULT_RING, .light = .{ .y = 1.95, .col = palace.GEM_LIGHT, .radius = 12.0, .flicker = 0.04 } },
-    .{ .kind = .palacestair, .build = palace.palaceStairMesh, .bound = palace.PSTAIR_RUN + 0.8, .top = palace.PSTAIR_SEG, .view = 320, .stack = palace.PSTAIR_SEG, .flight = .{ .run = palace.PSTAIR_RUN, .halfW = palace.PSTAIR_HALF, .treads = palace.PSTAIR_TREADS }, .surf = .stone },
+    .{ .kind = .palacestair, .build = palace.palaceStairMesh, .bound = footRadius(palace.PSTAIR_HALF + 0.60, palace.PSTAIR_RUN + 0.10, palace.PSTAIR_SEG + 0.60), .top = palace.PSTAIR_SEG + 0.60, .view = 320, .stack = palace.PSTAIR_SEG, .flight = .{ .run = palace.PSTAIR_RUN, .halfW = palace.PSTAIR_HALF, .treads = palace.PSTAIR_TREADS }, .surf = .stone },
     .{ .kind = .palacewall, .build = palace.palaceWallMesh, .bound = palace.PWALL_HALF + 5.0, .top = palace.PWALL_TOP, .view = FAR, .solid = true, .parts = &.{
         .{ .ax = -palace.PWALL_HALF + 0.6, .bx = palace.PWALL_BREACH_X, .r = 0.60, .h = palace.PWALL_H + 0.40, .flat = true },
         .{ .ax = palace.PWALL_BREACH_X, .bx = palace.PWALL_HALF - 0.58, .r = 0.58, .h = palace.PWALL_BREACH_H + 0.40, .flat = true },
@@ -2064,7 +2066,10 @@ comptime {
 
 test "EVERY KIND IS FILED UNDER ONE KINGDOM, and `any` is not a dustbin" {
     var seen = [_]usize{0} ** Biome.N;
-    for (0..NK) |i| seen[@intFromEnum(biome(@enumFromInt(i)))] += 1;
+    for (std.enums.values(Kind)) |k| {
+        seen[@intFromEnum(biome(k))] += 1;
+        if (group(k) == .masonry) try std.testing.expectEqual(Biome.ruins, biome(k));
+    }
     for (seen, 0..) |n, b| {
         if (n == 0) std.debug.print("no kind is filed under {s}\n", .{Biome.label(@enumFromInt(b))});
         try std.testing.expect(n > 0);

@@ -2055,6 +2055,10 @@ pub const Env = struct {
         return false;
     }
 
+    pub fn shotHitsRock(self: *const Env, from: rl.Vector3, to: rl.Vector3) bool {
+        return self.caveAny and (self.spaceOf(to) == .rock or self.rockBetween(from, to));
+    }
+
     pub fn wardCrossed(self: *const Env, a: rl.Vector3, b: rl.Vector3) ?u8 {
         const Look = struct {
             a: rl.Vector3,
@@ -3396,6 +3400,19 @@ fn shellRoof(b: *gfx.Builder, c: *const CaveCell, s: *const caves.Shape) void {
         const roofed = c.roofed(shapeTri(s, i));
         shellFan(b, c, &roofed, c.roof, false);
     }
+}
+
+test "short projectile steps stop when the endpoint enters cave rock" {
+    const e = try std.testing.allocator.create(Env);
+    defer std.testing.allocator.destroy(e);
+    blankForTest(e);
+    e.caveAny = true;
+    @memset(&e.caveCovSrc, 255);
+    @memset(&e.caveFloorSrc, wf.caveByte(-5));
+    @memset(&e.caveRoofSrc, wf.caveByte(-2));
+    const from = v3(0, -2.1, 0);
+    try std.testing.expect(!e.shotHitsRock(from, v3(0.25, -2.1, 0)));
+    try std.testing.expect(e.shotHitsRock(from, v3(0, -1.85, 0)));
 }
 
 test "terrain editor: a cave mouth clips roof and hillside to the same intersection" {

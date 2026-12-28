@@ -54,8 +54,8 @@ const WRR = heromod.WRR;
 const HELD = heromod.HELD;
 
 const solePatches = [_]heromod.SolePatch{
-    .{ .bone = ANKL, .heel = 0.044 * H, .toe = 0.126 * H, .halfW = 0.070 * H, .drop = 0.022 * H },
-    .{ .bone = ANKR, .heel = 0.044 * H, .toe = 0.126 * H, .halfW = 0.070 * H, .drop = 0.022 * H },
+    .{ .bone = ANKL, .heel = 0.064 * H, .toe = 0.139 * H, .halfW = 0.062 * H, .drop = 0.044 * H },
+    .{ .bone = ANKR, .heel = 0.064 * H, .toe = 0.139 * H, .halfW = 0.062 * H, .drop = 0.044 * H },
 };
 
 const STONE = rgba(74, 72, 69, 255);
@@ -213,16 +213,18 @@ fn classify(gap: f32, sensed: f32, homeGap: f32, scale: f32, rakeReady: bool, sl
 
 pub const Model = struct {
     bone: [N]rl.Mesh,
+    fans: [2]rl.Mesh,
     mat: rl.Material,
 
     pub fn init(shader: rl.Shader) Model {
-        return .{ .bone = buildBones(), .mat = gfx.material(shader, "owlbear") };
+        return .{ .bone = buildBones(), .fans = .{ quillFan(1), quillFan(-1) }, .mat = gfx.material(shader, "owlbear") };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
     }
     pub fn draw(self: *const Model, o: *const Owlbear) void {
         for (0..HELD) |i| rl.drawMesh(self.bone[i], self.mat, o.xf[i]);
+        for (self.fans, o.fans) |fan, frame| rl.drawMesh(fan, self.mat, frame);
     }
 };
 
@@ -290,6 +292,7 @@ pub const Owlbear = struct {
     aiRng: mathx.Rng = mathx.Rng.init(2),
 
     xf: [N]rl.Matrix = undefined,
+    fans: [2]rl.Matrix = undefined,
     rest: [N]rl.Vector3 = REST,
 
     pub fn spawn(home: rl.Vector3, faceYaw: f32, scale: f32, seed: f32) Owlbear {
@@ -746,13 +749,19 @@ pub const Owlbear = struct {
             .lift = sink + self.hop,
         }, facingDeg, self.pos);
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y + self.hop, self.phase, m, 0, self.fwdB, self.latB, solePatches);
+            heromod.foeLegPair(&wx, &self.rest, self.pos.y + self.hop, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
-            heromod.deadLegs(&wx, self.rest, dk);
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink + self.hop, self.facing, dk);
         }
         self.poseUpper(&wx, waist, stroke, stun, dk, pel.prot, sway, settle, tuck);
         wx[HELD] = wx[WRR];
         heromod.deflectUpper(&wx, self.deflect.spring.v * 0.72, self.facing, false);
+        for (&self.fans, [_]usize{ ELL, ELR }, [_]f32{ 1, -1 }) |*fan, elbow, side| {
+            const beat = mathx.sinf(std.math.tau * self.phase - 0.52) * side * m;
+            const load = (if (self.strokeSlam or side < 0) @as(f32, 27) else 10) * self.motion.load;
+            const fanOut = w * (1 - dk) * (13 + 5 * beat + load + 56 * tuck - 9 * self.motion.drive);
+            fan.* = mathx.placeAt(fanPin(side), mul(rx(12 + 9 * tuck), rz(side * fanOut)), wx[elbow]);
+        }
         self.xf = wx;
     }
 
@@ -764,7 +773,7 @@ pub const Owlbear = struct {
         setLocal(wx, SPINE, rest, mul3(rx(waist * 0.38), ry(-0.25 * prot), rz(sway * 0.5)));
         setLocal(wx, CHEST, rest, mul3(rx(waist * 0.62), ry(-0.4 * prot), rz(sway * 0.4)));
         setLocal(wx, NECK, rest, rx(-waist * 0.42 - 8.0 * stroke + 6.0 * dk - 6.0 * stun + 16.0 * settle));
-        setLocal(wx, CROWN, rest, mul3(rx(-waist * 0.30 - 10.0 * stroke + 12.0 * dk - 18.0 * stun + 8.0 * settle), ry(-0.3 * prot + 19 * art.glance(self.elapsed * 0.79, self.seed) * self.woke() * (1 - dk)), rz(sway)));
+        setLocal(wx, CROWN, rest, mul3(rx(-waist * 0.30 - 10.0 * stroke + 12.0 * dk - 18.0 * stun + 8.0 * settle), ry(-0.3 * prot + 19 * art.glance(self.elapsed * 0.79, self.seed) * self.woke() * (1 - dk)), rz(sway - 8 * art.glance(self.elapsed * 0.79 - 0.19, self.seed) * self.woke() * (1 - dk))));
 
         const armStun = -30.0 * stun;
         const swing = -9.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -1002,19 +1011,16 @@ fn chestMesh(rng: *mathx.Rng) rl.Mesh {
     inline for (.{ -1.0, 1.0 }) |side| {
         b.addCapsule(v3(side * 0.11 * H, 0.058 * H, 0), v3(side * SHOULDER_HALF * H, 0.058 * H, 0), 0.076 * H, 0.064 * H, 10, STONE);
     }
-    b.addBlob(v3(0, 0.010 * H, 0), v3(0.176 * H, 0.150 * H, 0.140 * H), 5, 8, STONE);
-    b.addBlob(v3(0, 0.086 * H, -0.018 * H), v3(0.166 * H, 0.062 * H, 0.120 * H), 4, 7, STONE_DK);
-    var k: u32 = 0;
-    while (k < 4) : (k += 1) {
-        const u = @as(f32, @floatFromInt(k)) / 3.0;
-        const rr = (0.130 - 0.030 * u) * H;
-        b.addBlob(
-            v3(0, (0.062 - 0.086 * u) * H, 0.096 * H),
-            v3(rr, 0.040 * H, 0.030 * H),
-            4,
-            8,
-            if (k & 1 == 0) STONE_LT else GRANITE,
-        );
+    b.addBlob(v3(0, 0.010 * H, 0), v3(0.176 * H, 0.150 * H, 0.140 * H), 11, 18, STONE);
+    b.addBlob(v3(0, 0.086 * H, -0.018 * H), v3(0.166 * H, 0.062 * H, 0.120 * H), 8, 14, STONE_DK);
+    for (0..4) |i| {
+        const u = @as(f32, @floatFromInt(i)) / 3;
+        for ([_]f32{ -1, 1 }) |s| {
+            const base = v3(s * 0.008 * H, (0.099 - 0.12 * u) * H, 0.090 * H);
+            const bend = v3(s * (0.062 - u * 0.019) * H, base.y - 0.026 * H, (0.150 + 0.008 * u) * H);
+            const tip = v3(s * (0.124 - u * 0.046) * H, base.y - (0.055 + 0.004 * s) * H, 0.117 * H);
+            art.plume(&b, base, bend, tip, v3(0.008 * H, 0.026 * H, 0.006 * H), GRANITE, STONE_LT);
+        }
     }
     b.setMat(.marble);
     b.addBlob(v3(0.164 * H, 0.070 * H, 0), v3(0.052 * H, 0.062 * H, 0.062 * H), 4, 7, STONE_LT);
@@ -1028,7 +1034,17 @@ fn skullMesh(rng: *mathx.Rng) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.stone);
     b.addBlob(v3(0, 0.014 * H, 0.006 * H), v3(0.122 * H, 0.118 * H, 0.106 * H), 6, 9, STONE);
-    b.addBlob(v3(0, 0.006 * H, 0.070 * H), v3(0.110 * H, 0.108 * H, 0.032 * H), 5, 10, STONE_LT);
+    b.addBlob(v3(0, 0.006 * H, 0.070 * H), v3(0.110 * H, 0.108 * H, 0.032 * H), 8, 16, STONE_LT);
+    for ([_]f32{ -1, 1 }) |s| {
+        for (0..7) |j| {
+            const a = -1.84 + 0.45 * @as(f32, @floatFromInt(j));
+            const eye = v3(s * 0.062 * H, 0.030 * H, 0.091 * H);
+            const ray = v3(s * @cos(a), @sin(a), 0);
+            const start = mathx.addV(eye, mathx.scaleV(ray, 0.034 * H));
+            const end = mathx.addV(eye, mathx.scaleV(ray, 0.073 * H));
+            art.plume(&b, start, mathx.addV(start, v3(0, 0, 0.030 * H)), end, v3(-s * @sin(a) * 0.015 * H, @cos(a) * 0.015 * H, 0), GRANITE, STONE_LT);
+        }
+    }
     var k: u32 = 0;
     while (k < 10) : (k += 1) {
         const a = std.math.tau * @as(f32, @floatFromInt(k)) / 10.0;
@@ -1048,16 +1064,27 @@ fn skullMesh(rng: *mathx.Rng) rl.Mesh {
             art.plume(&b, root, v3(side * 0.113 * H, root.y, 0.082 * H), end, v3(0, 0.026 * H, 0.009 * H), STONE_LT, GRANITE);
         }
         b.addCapsule(v3(side * 0.009 * H, 0.048 * H, 0.108 * H), v3(side * 0.092 * H, 0.084 * H, 0.081 * H), 0.012 * H, 0.022 * H, 9, GRANITE);
-        b.addBlob(v3(side * 0.062 * H, 0.030 * H, 0.088 * H), v3(0.040 * H, 0.040 * H, 0.020 * H), 5, 8, SOCKET);
+        b.addBlob(v3(side * 0.062 * H, 0.030 * H, 0.088 * H), v3(0.040 * H, 0.040 * H, 0.020 * H), 9, 16, SOCKET);
     }
     for ([_]f32{ 1.0, -1.0 }, [_]f32{ 1.0, 0.88 }) |side, share| {
-        const tip = v3(side * 0.086 * H, (0.108 + 0.070 * share) * H, -0.020 * H);
-        b.addCapsule(v3(side * 0.062 * H, 0.086 * H, -0.004 * H), tip, 0.030 * H, 0.016 * H, 6, STONE);
-        b.addBlob(tip, v3(0.016 * H, 0.016 * H, 0.015 * H), 4, 6, STONE_LT);
+        for (0..3) |i| {
+            const tuft: f32 = @floatFromInt(i);
+            const root = v3(side * 0.057 * H, 0.079 * H, (0.038 - 0.023 * tuft) * H);
+            const bend = v3(side * 0.099 * H, 0.117 * H, root.z + 0.026 * H);
+            const tip = v3(side * (0.124 + 0.009 * tuft) * H, (0.085 + 0.103 * share - 0.023 * tuft) * H, root.z - 0.064 * H);
+            art.plume(&b, root, bend, tip, v3(side * 0.025 * H, -0.011 * H, 0), GRANITE, STONE_LT);
+        }
     }
     b.setMat(.marble);
-    b.addCapsule(v3(0, 0.006 * H, 0.092 * H), v3(0, -0.026 * H, 0.128 * H), 0.030 * H, 0.017 * H, 6, BEAK);
-    b.addBlob(v3(0, -0.034 * H, 0.120 * H), v3(0.014 * H, 0.018 * H, 0.016 * H), 4, 7, BEAK_LT);
+    const bridge = v3(0, 0.017 * H, 0.102 * H);
+    const hook = v3(0, -0.020 * H, 0.153 * H);
+    const point = v3(0, -0.058 * H, 0.119 * H);
+    b.addBlob(bridge, v3(0.033 * H, 0.024 * H, 0.026 * H), 8, 13, BEAK);
+    art.plume(&b, bridge, v3(0, 0.012 * H, 0.176 * H), point, v3(0.026 * H, 0, 0), BEAK_LT, BEAK);
+    b.addCapsule(bridge, hook, 0.024 * H, 0.012 * H, 10, BEAK);
+    b.addCapsule(hook, point, 0.012 * H, 0.003 * H, 9, BEAK);
+    for ([_]f32{ -1, 1 }) |s|
+        b.addBlob(v3(s * 0.018 * H, 0.015 * H, 0.124 * H), v3(0.005 * H, 0.003 * H, 0.004 * H), 5, 8, SOCKET);
     b.setMat(.stone);
     lichen(&b, 0.122 * H, 0.118 * H, rng, 3);
     return b.toMesh();
@@ -1111,21 +1138,31 @@ fn wingMesh(side: f32, rng: *mathx.Rng) rl.Mesh {
     return b.toMesh();
 }
 
-fn foreMesh(side: f32, rng: *mathx.Rng) rl.Mesh {
+fn fanPin(side: f32) rl.Vector3 {
+    return v3(side * 0.036 * H, -0.036 * H, -0.013 * H);
+}
+
+fn quillFan(side: f32) rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.stone);
+    var rng = mathx.Rng.init(if (side > 0) 1832 else 3946);
+    for (0..7) |j| {
+        const u = @as(f32, @floatFromInt(j)) / 6;
+        const root = v3(0, -0.065 * u * H, 0);
+        const bend = v3(side * (0.052 - 0.023 * u) * H, -0.082 * H, -0.014 * H);
+        const end = v3(side * (0.092 - 0.081 * u) * H, -(0.091 + 0.1 * u + rng.signed() * 0.007) * H, (-0.103 + 0.078 * u) * H);
+        const width = v3(side * 0.018 * H, -0.012 * H, 0.012 * H);
+        art.plume(&b, root, bend, end, width, GRANITE, mathx.lerpColor(STONE, STONE_LT, rng.float()));
+    }
+    return b.toMesh();
+}
+
+fn foreMesh(_: f32, rng: *mathx.Rng) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.stone);
     const len = REST[WRL].y - REST[ELL].y;
     const l = @abs(len);
     b.addCapsule(v3(0, 0, 0), v3(0, -l, 0), 0.054 * H, 0.042 * H, 7, STONE);
-    var k: u32 = 0;
-    while (k < 5) : (k += 1) {
-        const u = (@as(f32, @floatFromInt(k)) + 0.4) / 5.0;
-        const reach = (0.070 - 0.016 * u) * H;
-        const from = v3(side * 0.030 * H, -l * u, 0.008 * H);
-        const to = v3(side * (0.030 * H + reach), -l * u - reach * 0.42, -0.014 * H);
-        b.addCapsule(from, to, 0.019 * H, 0.008 * H, 5, if (k & 1 == 0) STONE_LT else STONE);
-        b.addBlob(to, v3(0.009 * H, 0.008 * H, 0.009 * H), 4, 6, GRANITE);
-    }
     lichen(&b, 0.054 * H, l * 0.4, rng, 2);
     return b.toMesh();
 }
@@ -1145,12 +1182,26 @@ fn clawMesh(side: f32, rng: *mathx.Rng) rl.Mesh {
 
 fn lichen(b: *Builder, rx0: f32, ry0: f32, rng: *mathx.Rng, n: u32) void {
     b.setMat(.plant);
+    const stone = b.vertCount();
     var k: u32 = 0;
     while (k < n) : (k += 1) {
         const a = rng.angle();
         const rr = rng.range(0.12, 0.24) * rx0;
+        const want = v3(mathx.cosf(a) * rx0, rng.signed() * ry0 * 0.62, mathx.sinf(a) * rx0);
+        var at = mathx.zero3;
+        var near: f32 = std.math.inf(f32);
+        for (0..stone) |i| {
+            const xyz = b.pos.items[i * 3 ..][0..3];
+            const p = v3(xyz[0], xyz[1], xyz[2]);
+            const delta = mathx.subV(p, want);
+            const d = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+            if (d >= near) continue;
+            near = d;
+            const normal = b.nrm.items[i * 3 ..][0..3];
+            at = mathx.subV(p, v3(normal[0] * rr * 0.78, normal[1] * rr * 0.14, normal[2] * rr * 0.78));
+        }
         b.addBlob(
-            v3(mathx.cosf(a) * rx0 * 0.76, rng.signed() * ry0 * 0.62, mathx.sinf(a) * rx0 * 0.76),
+            at,
             v3(rr, rr * 0.28, rr),
             3,
             6,
@@ -1168,6 +1219,23 @@ fn testBear() Owlbear {
 
 fn offBy(a: f32, b: f32) f32 {
     return @abs(mathx.degrees(mathx.wrapPi(a - b)));
+}
+
+test "stone quills stay folded until the carving wakes and flare off both forearms at release" {
+    var o = testBear();
+    const folded = o.fans;
+    o.rouse = EYE_LEAD;
+    o.elapsed = 1.7;
+    o.pose();
+    try std.testing.expectEqualDeep(folded, o.fans);
+    o.stageGather(1);
+    for (o.fans, [_]usize{ ELL, ELR }, [_]f32{ 1, -1 }) |frame, elbow, side| {
+        const pivot = foe.markOn(o.xf[elbow], fanPin(side));
+        try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(frame, mathx.zero3), pivot)) < 0.0001);
+        const tip = foe.markOn(frame, v3(0, -0.18 * H, 0));
+        const alongArm = foe.markOn(o.xf[elbow], mathx.addV(fanPin(side), v3(0, -0.18 * H, 0)));
+        try std.testing.expect(mathx.lenV(mathx.subV(tip, alongArm)) > 0.16 * H);
+    }
 }
 
 test "IT IS STONE WHILE THE SUN IS UP, and the eyes catch before any of them has moved" {

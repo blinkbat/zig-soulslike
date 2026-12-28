@@ -127,20 +127,16 @@ pub const Chests = struct {
         }
     }
 
-    pub fn drawGlow(self: *const Chests, scene: *gfx.Scene) void {
+    pub fn drawGlow(self: *const Chests, scene: *gfx.Scene, cull: envmod.Cull, reach: f32) void {
         var any = false;
-        for (self.liveConst()) |*c| {
-            if (c.glowAmt() > 0.001) {
-                any = true;
-                break;
-            }
-        }
-        if (!any) return;
-        rl.gl.rlDisableDepthMask();
         var pushed: f32 = 1.0;
         for (self.liveConst()) |*c| {
             const a = c.glowAmt();
-            if (a <= 0.001) continue;
+            if (a <= 0.001 or !envmod.bodyDrawn(cull, c.pos, cullBound(c), reach)) continue;
+            if (!any) {
+                rl.gl.rlDisableDepthMask();
+                any = true;
+            }
             if (a != pushed) {
                 scene.setFade(a);
                 pushed = a;
@@ -148,7 +144,7 @@ pub const Chests = struct {
             rl.drawMesh(self.glow.meshes[0], self.glow.materials[0], c.bodyXf());
         }
         if (pushed != 1.0) scene.setFade(1);
-        rl.gl.rlEnableDepthMask();
+        if (any) rl.gl.rlEnableDepthMask();
     }
 };
 

@@ -94,12 +94,20 @@ comptime {
         @as(f32, @floatFromInt(SWELL_MOTES + foe.hitParts(HIT_PUFF_HEAVY) + foe.WOUND_PARTS)));
 }
 
-const N = 9;
+const N = PETAL_0 + PETALS;
 const ROOT = 0;
 const STIPE_B = 1;
 const BULB = 2;
 const GILL_0 = 3;
 const GILL_N = 6;
+const PETAL_0 = GILL_0 + GILL_N;
+const PETALS = 9;
+const PETAL_TIP = v3(0, 0.322 * H, -0.054 * H);
+
+fn petalAngle(i: usize) f32 {
+    const x: f32 = @floatFromInt(i);
+    return x * std.math.tau / PETALS + 0.042 * @sin(x * 3.8);
+}
 
 const STIPE_Y: f32 = 0.06 * H;
 const BULB_Y: f32 = 0.62 * H;
@@ -120,6 +128,10 @@ const REST = blk: {
     for (0..GILL_N) |i| {
         const a = std.math.tau * @as(f32, @floatFromInt(i)) / GILL_N;
         r[GILL_0 + i] = v3(@cos(a) * GILL_R, GILL_Y, @sin(a) * GILL_R * 0.9);
+    }
+    for (0..PETALS) |i| {
+        const a = petalAngle(i);
+        r[PETAL_0 + i] = v3(@sin(a) * 0.189 * H, -0.068 * H, @cos(a) * 0.189 * H);
     }
     break :blk r;
 };
@@ -477,16 +489,29 @@ pub const Bloom = struct {
             rx(self.sway * 1.4),
         ), self.xf[STIPE_B]);
 
+        for (0..PETALS) |i| {
+            const a = petalAngle(i);
+            const lag = mathx.sinf(a * 2 + self.seed);
+            const open = self.open * (1 + 0.22 * lag * (1 - self.open));
+            const tremor = 4 * self.vent * mathx.sinf(self.elapsed * 14 - a);
+            const lift = 3 + lag * 2 + open * (22 + lag * 5) + tremor;
+            const b = PETAL_0 + i;
+            self.xf[b] = placeAt(REST[b], mul(rx(lift), ry(mathx.degrees(a))), self.xf[BULB]);
+        }
+
         for (0..GILL_N) |i| {
             const b = GILL_0 + i;
             const fi: f32 = @floatFromInt(i);
             const ripple = mathx.sinf(self.elapsed * 1.87 - fi * std.math.tau / GILL_N);
-            const droop = lerpF(-74.0, GILL_DROOP[i] + 6.0 * ripple, mathx.clampF(self.open, 0, 1.3));
+            const bloom = mathx.clampF(self.open, 0, 1.3);
+            const offset = 0.19 * mathx.sinf(fi * 2.4 + self.seed);
+            const unfurl = bloom + offset * bloom * (1 - bloom);
+            const droop = lerpF(-74.0, GILL_DROOP[i] + 6.0 * ripple, unfurl);
             const flutter = mathx.sinf((self.elapsed + self.seed * 4.0) * (1.7 + 0.29 * fi) * std.math.tau) * 3.2 * self.vent;
             const a = std.math.tau * fi / GILL_N;
             self.xf[b] = placeAt(REST[b], mul3(
                 scaleM(1, 1, 1.0 + 0.10 * self.swell),
-                rx(droop + flutter),
+                rx(droop + flutter + 4.5 * ripple * self.breathe),
                 ry(90 - mathx.degrees(a)),
             ), self.xf[STIPE_B]);
         }
@@ -498,6 +523,7 @@ fn buildMeshes() [N]rl.Mesh {
     mesh[ROOT] = emptyMesh();
     mesh[STIPE_B] = stipeMesh();
     mesh[BULB] = bulbMesh();
+    for (0..PETALS) |i| mesh[PETAL_0 + i] = petalMesh(i);
     for (0..GILL_N) |i| mesh[GILL_0 + i] = gillMesh(GILL_LEN[i], 611 + @as(u64, i));
     return mesh;
 }
@@ -525,6 +551,14 @@ fn stipeMesh() rl.Mesh {
     var cx: f32 = 0;
     var cz: f32 = 0;
     const lean = rng.angle();
+    for (0..9) |j| {
+        const angle = @as(f32, @floatFromInt(j)) * std.math.tau / 9 + rng.signed() * 0.14;
+        const height = H * rng.range(0.215, 0.389);
+        const at = v3(@cos(angle) * 0.10 * H, 0.033 * H, @sin(angle) * 0.10 * H);
+        const mid = v3(@cos(angle + 0.18) * 0.126 * H, height * 0.61, @sin(angle + 0.18) * 0.126 * H);
+        const tip = v3(@cos(angle + 0.47) * 0.092 * H + 0.07 * height * @cos(lean), height, @sin(angle + 0.47) * 0.092 * H + 0.07 * height * @sin(lean));
+        art.plume(&b, at, mid, tip, v3(-@sin(angle) * 0.036 * H, 0, @cos(angle) * 0.036 * H), STIPE_DK, CAP_SKIN_DK);
+    }
     var i: f32 = 0;
     while (i < segs) : (i += 1) {
         const t = i / segs;
@@ -572,16 +606,53 @@ fn stipeMesh() rl.Mesh {
     return b.toMesh();
 }
 
+fn petalMesh(i: usize) rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.plant);
+    var rng = mathx.Rng.init(0x5710 + i);
+    const width = rng.range(0.081, 0.108) * H;
+    const mid = v3(rng.signed() * 0.034 * H, 0.155 * H, 0.116 * H);
+    const tip = PETAL_TIP;
+    var prev: [5]rl.Vector3 = undefined;
+    for (0..11) |j| {
+        const t = @as(f32, @floatFromInt(j)) / 10;
+        const center = mathx.lerpV(mathx.scaleV(mid, t), mathx.lerpV(mid, tip, t), t);
+        const spread = width * (0.45 * (1 - t) + 0.76 * @sin(t * std.math.pi) + 0.037);
+        var row: [5]rl.Vector3 = undefined;
+        for (&row, 0..) |*p, k| {
+            const u = @as(f32, @floatFromInt(k)) * 0.5 - 1;
+            p.* = mathx.addV(center, v3(u * spread, u * spread * 0.19, -0.23 * spread * u * u));
+        }
+        if (j > 0) {
+            const col = mathx.lerpColor(CAP_SKIN, rgba(103, 86, 151, 225), t * t);
+            for (0..4) |k| {
+                const p = prev[k];
+                const q = prev[k + 1];
+                const n = mathx.normV(mathx.crossV(mathx.subV(q, p), mathx.subV(row[k], p)));
+                b.quad(p, q, row[k + 1], row[k], n, col);
+                b.quad(row[k], row[k + 1], q, p, mathx.scaleV(n, -1), mathx.lerpColor(col, HAZE, 0.21));
+            }
+            b.addCapsule(prev[2], row[2], 0.003 * H, 0.0028 * H, 5, mathx.lerpColor(CAP_BLOOM, HAZE, t * t));
+        }
+        prev = row;
+    }
+    return b.toMesh();
+}
+
 fn bulbMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0xB101);
     b.setMat(.plant);
     art.mottled(&b, mathx.zero3, v3(0.235 * H, 0.200 * H, 0.222 * H), 18, 30, CAP_SKIN_DK, rgba(57, 49, 98, 255), 7);
-    art.ruff(&b, v3(0, -0.048 * H, 0), 0.166 * H, 0.161 * H, CAP_SKIN, HAZE, .{ .count = 15, .seed = 1912, .reach = 0.122 * H, .fall = -0.253 * H, .width = 0.065 * H, .sweep = 0.73 });
     b.addBlob(v3(rng.signed() * 0.012 * H, 0.070 * H, rng.signed() * 0.010 * H), v3(0.185 * H, 0.135 * H, 0.176 * H), 5, 12, CAP_BLOOM);
     b.addBlob(v3(0, -0.085 * H, 0.010 * H), v3(0.196 * H, 0.100 * H, 0.186 * H), 5, 11, CAP_SKIN_DK);
-    b.addCylinder(v3(0, 0.120 * H, 0), v3(0, 0.168 * H, 0), 0.070 * H, 0.086 * H, 11, CAP_SKIN_DK);
-    b.addBlob(v3(0, 0.108 * H, 0), v3(0.062 * H, 0.026 * H, 0.062 * H), 3, 9, GILL_DEEP);
+    for (0..11) |i| {
+        const a = @as(f32, @floatFromInt(i)) * 2.4;
+        const radius = rng.range(0.034, 0.119) * H;
+        const tip = v3(@cos(a) * radius, (0.259 - radius / H * 0.54 + rng.signed() * 0.023) * H, @sin(a) * radius);
+        b.addCapsule(v3(tip.x * 0.61, 0.154 * H, tip.z * 0.61), tip, 0.008 * H, 0.004 * H, 6, GILL_DEEP);
+        b.addBlob(tip, v3(0.014 * H, 0.019 * H, 0.014 * H), 5, 8, HAZE);
+    }
     // A FEW PERCENT OF THE MASS, not a tenth (the relief law): halved and seated INSIDE the 0.235 bulb, a couple of cm of a thirty-cm mass stays proud.
     var w: usize = 0;
     while (w < 11) : (w += 1) {
@@ -755,6 +826,19 @@ test "HITTING IT MID-POUR SHUTS THE GAS OFF — the one reward for going in afte
     b.update(dt, at, 400, .{});
     try std.testing.expectApproxEqAbs(@as(f32, 0), b.breath(at), 1e-6);
     try std.testing.expect(b.cd > POUR_CD * 0.9);
+}
+
+test "the bloom opens every petal away from the stamens without detaching from the swelling bulb" {
+    var b = Bloom.spawn(mathx.zero3, 0, 1, 0.3);
+    const bud = b.xf;
+    b.open = 1;
+    b.swell = 0.5;
+    b.pose();
+    for (PETAL_0..N) |i| {
+        const hinge = foe.markOn(b.xf[BULB], REST[i]);
+        try std.testing.expect(mathx.lenV(mathx.subV(hinge, foe.markOn(b.xf[i], mathx.zero3))) < 0.0001);
+        try std.testing.expect(mathx.lenXZ(foe.markOn(b.xf[i], PETAL_TIP)) > mathx.lenXZ(foe.markOn(bud[i], PETAL_TIP)) + 0.1);
+    }
 }
 
 test "the six lobes are SIX, not one plate — no two the same length or droop" {

@@ -150,16 +150,18 @@ fn classify(sensed: f32, homeGap: f32, scale: f32, boughReady: bool, rooted: boo
 
 pub const Model = struct {
     bone: [N]rl.Mesh,
+    sprays: [2]rl.Mesh,
     mat: rl.Material,
 
     pub fn init(shader: rl.Shader) Model {
-        return .{ .bone = buildBones(), .mat = gfx.material(shader, "birchwight") };
+        return .{ .bone = buildBones(), .sprays = .{ sprayMesh(1), sprayMesh(-1) }, .mat = gfx.material(shader, "birchwight") };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
     }
     pub fn draw(self: *const Model, w: *const Wight) void {
         for (0..HELD) |i| rl.drawMesh(self.bone[i], self.mat, w.xf[i]);
+        for (self.sprays, w.sprayXf) |mesh, xf| rl.drawMesh(mesh, self.mat, xf);
     }
 };
 
@@ -217,6 +219,7 @@ pub const Wight = struct {
     aiRng: mathx.Rng = mathx.Rng.init(2),
 
     xf: [N]rl.Matrix = undefined,
+    sprayXf: [2]rl.Matrix = undefined,
     rest: [N]rl.Vector3 = REST,
 
     pub fn spawn(home: rl.Vector3, faceYaw: f32, scale: f32, seed: f32) Wight {
@@ -540,11 +543,17 @@ pub const Wight = struct {
         if (!dead) {
             heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
-            heromod.deadLegs(&wx, self.rest, dk);
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink, self.facing, dk);
         }
         self.poseUpper(&wx, waist, bough, stun, dk, pel.prot, lumber, creak);
         wx[HELD] = wx[WRR];
         heromod.deflectUpper(&wx, self.deflect.spring.v, self.facing, false);
+        for ([_]f32{ 1, -1 }, 0..) |side, i| {
+            const gust = mathx.sinf(self.elapsed * (1.83 + 0.17 * side) + self.seed * 7 + side) * (1 - dk);
+            const lift = 7 + 27 * self.lit + 12 * self.motion.load + 8 * gust;
+            const trail = 7 * gust + 21 * m + 30 * self.motion.drive - 22 * stun;
+            self.sprayXf[i] = mathx.placeAt(crownFork(side), mul(rx(trail), rz(side * lift)), wx[CROWN]);
+        }
         self.xf = wx;
     }
 
@@ -556,7 +565,7 @@ pub const Wight = struct {
         setLocal(wx, SPINE, rest, mul3(rx(waist * 0.40), ry(-0.25 * prot), rz(lean * 0.4 + creak * 0.5 - 0.3 * lumber)));
         setLocal(wx, CHEST, rest, mul3(rx(waist * 0.60), ry(-0.4 * prot), rz(lean * 0.3 + creak * 0.4 - 0.2 * lumber)));
         setLocal(wx, NECK, rest, rx(-6.0 * bough + 5.0 * dk - 4.0 * stun));
-        setLocal(wx, CROWN, rest, mul3(rx(-12.0 * bough + 10.0 * dk - 20.0 * stun), ry(-0.3 * prot), rz(lean + creak + 5 * art.glance(self.elapsed * 0.48, self.seed) * (1 - dk))));
+        setLocal(wx, CROWN, rest, mul3(rx(-12.0 * bough + 10.0 * dk - 20.0 * stun), ry(-0.3 * prot + 6.5 * art.glance(self.elapsed * 0.48 - 0.29, self.seed) * (1 - dk)), rz(lean + creak + 5 * art.glance(self.elapsed * 0.48, self.seed) * (1 - dk))));
 
         const armStun = -34.0 * stun;
         const swing = -7.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -685,24 +694,23 @@ fn buildBones() [N]rl.Mesh {
     return mesh;
 }
 
-fn lenticels(b: *Builder, rng: *mathx.Rng, len: f32, rTop: f32, rBot: f32, n: u32) void {
+fn lenticels(b: *Builder, rng: *mathx.Rng, len: f32, rTop: f32, rBot: f32, n: u32, offset: f32) void {
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         const t = rng.range(0.08, 0.94);
         const y = -len * H * t;
         const r = mathx.lerpF(rTop, rBot, t);
         const a = rng.angle();
-        const w = rng.range(0.22, 0.52) * r * H;
-        const cx = mathx.cosf(a) * r * H * 0.978;
-        const cz = mathx.sinf(a) * r * H * 0.978;
-        b.addCapsule(
-            v3(cx - mathx.sinf(a) * w, y, cz + mathx.cosf(a) * w),
-            v3(cx + mathx.sinf(a) * w, y + rng.range(-0.002, 0.002) * H, cz - mathx.cosf(a) * w),
-            0.0024 * H,
-            0.0018 * H,
-            4,
-            LENTICEL,
-        );
+        const width = rng.range(0.22, 0.52);
+        const tilt = rng.range(-0.002, 0.002) * H;
+        const radius = (r - 0.0009) * H;
+        const center = v3(offset * t * H, y, 0);
+        const middle = mathx.addV(center, v3(mathx.cosf(a) * radius, 0, mathx.sinf(a) * radius));
+        for ([_]f32{ -1, 1 }) |side| {
+            const angle = a + width * side;
+            const end = mathx.addV(center, v3(mathx.cosf(angle) * radius, tilt * side, mathx.sinf(angle) * radius));
+            b.addCapsule(middle, end, 0.0024 * H, 0.0014 * H, 4, LENTICEL);
+        }
     }
 }
 
@@ -710,9 +718,9 @@ fn boleMesh(rTop: f32, rBot: f32, len: f32, seed: u64) rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.skin);
-    b.addCapsule(v3(0, 0, 0), v3(0, -len * H, 0), rTop * H, rBot * H, 10, BARK);
+    b.addCapsule(v3(0, 0, 0), v3(0, -len * H, 0), rTop * H, rBot * H, 16, BARK);
     b.setMat(.plain);
-    lenticels(&b, &rng, len, rTop, rBot, 16);
+    lenticels(&b, &rng, len, rTop, rBot, 16, 0);
     return b.toMesh();
 }
 
@@ -723,12 +731,42 @@ fn trunkMesh() rl.Mesh {
     inline for (.{ -1.0, 1.0 }) |side| {
         b.addCapsule(v3(side * 0.042 * H, 0.058 * H, 0), v3(side * SHOULDER_HALF * H, 0.058 * H, 0), 0.042 * H, 0.034 * H, 12, BARK);
     }
-    b.addCapsule(v3(0, -0.010 * H, 0), v3(0, 0.078 * H, 0), 0.082 * H, 0.092 * H, 11, BARK);
+    b.addCapsule(v3(0, -0.010 * H, 0), v3(0, 0.078 * H, 0), 0.082 * H, 0.092 * H, 16, BARK);
     b.addBlob(v3(0, 0.062 * H, -0.010 * H), v3(0.086 * H, 0.032 * H, 0.078 * H), 9, 6, BARK_LT);
     b.setMat(.plain);
     b.addCapsule(v3(0, -0.006 * H, 0.062 * H), v3(0, 0.058 * H, 0.058 * H), 0.030 * H, 0.024 * H, 7, HEARTWOOD);
     b.addBlob(v3(0, 0.026 * H, 0.076 * H), v3(0.020 * H, 0.024 * H, 0.012 * H), 6, 5, KNOTHOLE);
-    lenticels(&b, &rng, -0.078, 0.082, 0.092, 18);
+    lenticels(&b, &rng, -0.078, 0.083, 0.092, 18, 0);
+    for (0..12) |i| {
+        const a = @as(f32, @floatFromInt(i)) * std.math.tau / 12 + rng.signed() * 0.12;
+        const x = @sin(a);
+        const z = @cos(a);
+        const root = v3(0.074 * H * x, 0.059 * H, 0.074 * H * z);
+        const bow = v3(0.123 * H * x, -0.014 * H, 0.113 * H * z);
+        const edge = v3((0.121 * x + 0.022 * z) * H, rng.range(-0.12, -0.034) * H, (0.105 * z - 0.022 * x) * H);
+        art.plume(&b, root, bow, edge, v3(z * 0.029 * H, 0, -x * 0.029 * H), BARK, HEARTWOOD);
+    }
+    return b.toMesh();
+}
+
+fn crownFork(side: f32) rl.Vector3 {
+    return v3(side * 0.051 * H, (0.094 + side * 0.016) * H, 0.063 * H);
+}
+
+fn sprayMesh(side: f32) rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.plant);
+    var rng = mathx.Rng.init(if (side > 0) 0x53A7 else 0x53A8);
+    const tip = v3(side * 0.091 * H, -0.045 * H, -0.027 * H);
+    const bend = v3(side * 0.061 * H, 0.013 * H, -0.017 * H);
+    b.addCapsule(mathx.zero3, bend, 0.009 * H, 0.006 * H, 7, BARK);
+    b.addCapsule(bend, tip, 0.006 * H, 0.004 * H, 6, ROT);
+    for (0..5) |i| {
+        const u = @as(f32, @floatFromInt(i)) * 0.25;
+        const p = mathx.lerpV(bend, tip, u);
+        const axis = mathx.scaleV(v3(side * rng.range(0.015, 0.049), -rng.range(0.065, 0.121), rng.signed() * 0.06), H);
+        art.plume(&b, p, mathx.addV(p, mathx.scaleV(axis, 0.42)), mathx.addV(p, axis), v3(0.015 * H, 0, side * 0.011 * H), ROT, rgba(121, 54, 9, 255));
+    }
     return b.toMesh();
 }
 
@@ -760,11 +798,10 @@ fn crownMesh() rl.Mesh {
     b.addBlob(v3(0.003 * H, 0.018 * H, 0.108 * H), v3(0.011 * H, 0.023 * H, 0.009 * H), 7, 10, EMBER_EYE);
     for ([_]f32{ -1, 1 }) |side| {
         const base = v3(side * 0.018 * H, 0.051 * H, 0.077 * H);
-        const fork = v3(side * 0.051 * H, (0.094 + side * 0.016) * H, 0.063 * H);
+        const fork = crownFork(side);
         const end = v3(side * 0.095 * H, 0.146 * H, 0.024 * H);
         b.addCapsule(base, fork, 0.018 * H, 0.011 * H, 9, BARK);
         b.addCapsule(fork, end, 0.011 * H, 0.006 * H, 8, BARK);
-        art.plume(&b, fork, v3(side * 0.124 * H, 0.105 * H, 0.031 * H), v3(side * 0.126 * H, 0.011 * H, 0.052 * H), v3(0.021 * H, 0, 0.014 * H), ROT, rgba(121, 54, 9, 255));
     }
     return b.toMesh();
 }
@@ -773,29 +810,27 @@ fn limbMesh(side: f32, len: f32, rTop: f32, rBot: f32, seed: u64) rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(seed);
     b.setMat(.skin);
-    b.addCapsule(v3(0, 0, 0), v3(side * 0.008 * H, -len * H, 0), rTop * H, rBot * H, 8, BARK);
+    b.addCapsule(v3(0, 0, 0), v3(side * 0.008 * H, -len * H, 0), rTop * H, rBot * H, 14, BARK);
     b.addBlob(v3(0, 0.004 * H, 0), v3(rTop * 1.16 * H, rTop * 1.05 * H, rTop * 1.16 * H), 7, 5, BARK);
     b.setMat(.plain);
-    lenticels(&b, &rng, len, rTop, rBot, 13);
+    lenticels(&b, &rng, len, rTop, rBot, 13, side * 0.008);
     return b.toMesh();
 }
 
 fn rootFootMesh(side: f32) rl.Mesh {
     var b = Builder.figure();
-    var rng = mathx.Rng.init(0x800F);
-    b.setMat(.skin);
-    b.addBlob(v3(0, 0.006 * H, 0.010 * H), v3(0.044 * H, 0.026 * H, 0.052 * H), 7, 5, ROT);
-    var i: u32 = 0;
-    while (i < 5) : (i += 1) {
-        const a = rng.range(-1.2, 1.2) + (if (side > 0) @as(f32, 0.3) else @as(f32, -0.3));
-        b.addCapsule(
-            v3(0, 0.004 * H, 0.008 * H),
-            v3(mathx.sinf(a) * 0.050 * H, -0.014 * H, mathx.cosf(a) * 0.062 * H),
-            0.010 * H,
-            0.004 * H,
-            5,
-            ROT,
-        );
+    var rng = mathx.Rng.init(if (side > 0) 0x800F else 0x804F);
+    b.setMat(.bark);
+    b.addBlob(v3(0, 0.001 * H, 0.010 * H), v3(0.041 * H, 0.026 * H, 0.040 * H), 8, 14, ROT);
+    for (0..5) |i| {
+        const lane = @as(f32, @floatFromInt(i)) - 2;
+        const x = side * lane * 0.021 * H;
+        const z = (rng.range(0.099, 0.114) - 0.016 * @abs(lane)) * H;
+        const knuckle = v3(x * 0.71, rng.range(-0.006, 0.003) * H, 0.60 * z);
+        const toe = v3(x, -0.019 * H, z);
+        b.addCapsule(v3(x * 0.36, 0, 0.014 * H), knuckle, 0.014 * H, 0.011 * H, 8, ROT);
+        b.addCapsule(knuckle, toe, 0.011 * H, 0.007 * H, 8, ROT);
+        b.addBlob(toe, v3(0.007 * H, 0.006 * H, 0.008 * H), 5, 8, HEARTWOOD);
     }
     return b.toMesh();
 }
@@ -818,6 +853,19 @@ fn twigMesh(side: f32) rl.Mesh {
     return b.toMesh();
 }
 
+
+test "the birch sprays rise in the heat without leaving the crown" {
+    var w = Wight.spawn(mathx.zero3, 0, 1, 0.4);
+    const cold = w.sprayXf;
+    w.kindle(LIGHT_AT);
+    w.pose();
+    for ([_]f32{ 1, -1 }, 0..) |side, i| {
+        const pivot = foe.markOn(w.xf[CROWN], crownFork(side));
+        try std.testing.expect(mathx.lenV(mathx.subV(pivot, foe.markOn(w.sprayXf[i], mathx.zero3))) < 0.0001);
+        const end = v3(side * 0.091 * H, -0.045 * H, -0.027 * H);
+        try std.testing.expect(foe.markOn(w.sprayXf[i], end).y > foe.markOn(cold[i], end).y + 0.03 * H);
+    }
+}
 
 test "IT TAKES A SUSTAINED FLAME, NOT A STRAY ARROW" {
     var w = Wight.spawn(mathx.zero3, 0, 1.0, 0.3);

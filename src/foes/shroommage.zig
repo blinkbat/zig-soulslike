@@ -58,8 +58,8 @@ const WRR = heromod.WRR;
 const HELD = heromod.HELD;
 
 const SOLES = [_]heromod.SolePatch{
-    .{ .bone = ANKL, .heel = 0.045 * H, .toe = 0.180 * H, .halfW = 0.058 * H, .drop = 0.036 * H },
-    .{ .bone = ANKR, .heel = 0.045 * H, .toe = 0.180 * H, .halfW = 0.058 * H, .drop = 0.036 * H },
+    .{ .bone = ANKL, .heel = 0.058 * H, .toe = 0.166 * H, .halfW = 0.058 * H, .drop = 0.046 * H },
+    .{ .bone = ANKR, .heel = 0.058 * H, .toe = 0.166 * H, .halfW = 0.058 * H, .drop = 0.046 * H },
 };
 
 
@@ -69,7 +69,6 @@ const CLOAK_LT = rgba(15, 19, 13, 255);
 const HEM = rgba(6, 9, 6, 255);
 const CORD = rgba(78, 62, 40, 255);
 
-const CAP_COL = shroommod.CAP_COL;
 const CAP_DK = shroommod.CAP_DK;
 const GILL = rgba(14, 9, 8, 255);
 const WART = shroommod.WART;
@@ -308,8 +307,8 @@ pub const Mage = struct {
     cup: f32 = 0,
     springs: anim.SpringBank(CHAN_N) = .{},
 
-    cloakLean: f32 = 0,
-    cloakVel: f32 = 0,
+    cloakSpring: anim.Spring = .{},
+    cloakSide: anim.Spring = .{},
 
     phase: f32 = 0,
     moving: f32 = 0,
@@ -582,10 +581,8 @@ pub const Mage = struct {
         }
 
         heromod.advanceGait(&self.phase, &self.moving, &self.fwdB, &self.latB, &self.speedS, dt, movedDist / self.scale, moveSpeed, moveYaw, self.facing);
-        const wantLean = -CLOAK_DRAG * mathx.clampF(moveSpeed / WALK_SPEED, 0, 1) * self.fwdB;
-        self.cloakVel += (CLOAK_STIFF * (wantLean - self.cloakLean) - CLOAK_DAMP * self.cloakVel) * dt;
-        self.cloakLean += self.cloakVel * dt;
         self.settlePose(dt);
+        self.trailCloak(dt, moveSpeed);
         self.pose();
     }
 
@@ -743,15 +740,17 @@ pub const Mage = struct {
             .lift = sink + self.hop,
         }, facingDeg, self.pos);
 
-        if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, SOLES);
+        if (dead) {
+            heromod.deadLegs(&wx, self.rest, SOLES, self.pos.y + sink + self.hop, self.facing, dk);
+        } else {
+            heromod.foeLegPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, SOLES);
         }
-        self.poseUpper(&wx, dk, stun, dead, pel.prot);
+        self.poseUpper(&wx, dk, stun, pel.prot);
         self.xf = wx;
-        self.chainCloak();
+        self.chainCloak(self.pos.y + sink);
     }
 
-    fn poseUpper(self: *Mage, wx: *[N]rl.Matrix, dk: f32, stun: f32, dead: bool, prot: f32) void {
+    fn poseUpper(self: *Mage, wx: *[N]rl.Matrix, dk: f32, stun: f32, prot: f32) void {
         const rest = self.rest;
         const twoPi = std.math.tau;
         const m = self.moving * (1.0 - dk);
@@ -776,11 +775,10 @@ pub const Mage = struct {
         setLocal(wx, NECK, rest, rx(self.headPitch * 0.30 + 9.0 * dk - 6.0 * stun));
         setLocal(wx, CAP, rest, mul3(
             rx(self.headPitch * 0.70 + 17.0 * dk - 30.0 * stun),
-            ry(-0.5 * prot),
+            ry(-0.5 * prot + 6 * art.glance(self.elapsed * 0.60 - 0.22, self.seed) * (1 - dk)),
             rz(wonk * 1.4 - 1.3 * swyLag - 0.9 * nod + 5.0 * (1 - dk) * art.glance(self.elapsed * 0.6, self.seed)),
         ));
 
-        if (dead) heromod.deadLegs(wx, rest, dk);
 
         const armStun = -58.0 * stun;
         const busy = mathx.clampF(self.cup + mathx.smoothstep(CARRY_SH, CARRY_SH + 30.0, self.armSh), 0, 1);
@@ -798,8 +796,18 @@ pub const Mage = struct {
         }
     }
 
-    fn chainCloak(self: *Mage) void {
-        self.cloakMat = foe.hemXform(self.xf[ROOT], self.cloakLean, self.phase, self.moving, CLOAK_SWAY);
+    fn trailCloak(self: *Mage, dt: f32, speed: f32) void {
+        const lean = CLOAK_DRAG * mathx.clampF(speed / WALK_SPEED, 0, 1);
+        _ = self.cloakSpring.step(lean * self.fwdB, CLOAK_STIFF, CLOAK_ZETA, dt);
+        _ = self.cloakSide.step(lean * self.latB, CLOAK_STIFF, CLOAK_ZETA, dt);
+    }
+
+    fn chainCloak(self: *Mage, floor: f32) void {
+        const drape = mul(rz(self.cloakSide.v), foe.hemXform(self.xf[ROOT], self.cloakSpring.v, self.phase, self.moving, CLOAK_SWAY));
+        const spread = self.moving * @abs(self.latB);
+        const flare = 0.10 * self.cupAmt();
+        const cloth = mul(scaleM(1 + 0.21 * spread + flare, 1, 1 + 0.11 * self.moving + flare), drape);
+        self.cloakMat = foe.floorDrape(cloth, floor, 0.403 * H, 0.36 * H);
     }
 
     pub fn draw(self: *const Mage, model: *const Model) void {
@@ -825,7 +833,7 @@ pub const Mage = struct {
 const CLOAK_DRAG: f32 = 9.0;
 const CLOAK_SWAY: f32 = 4.0;
 const CLOAK_STIFF: f32 = 90.0;
-const CLOAK_DAMP: f32 = 11.0;
+const CLOAK_ZETA: f32 = 0.58;
 
 pub const BALL_R: f32 = 0.212;
 pub const BALL_CORE: f32 = BALL_R * 0.64;
@@ -867,7 +875,6 @@ fn pelvisMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.cloth);
     b.addBlob(v3(0, -0.005 * H, 0), v3(0.105 * H, 0.075 * H, 0.088 * H), 9, 6, CLOAK);
-    b.addBlob(v3(0, 0.030 * H, 0.004 * H), v3(0.100 * H, 0.016 * H, 0.086 * H), 8, 5, CORD);
     return b.toMesh();
 }
 
@@ -881,6 +888,9 @@ fn lumbarMesh() rl.Mesh {
 fn chestMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0x3F17);
+    art.ruff(&b, v3(0, 0.072 * H, 0), 0.096 * H, 0.084 * H, CLOAK_LT, rgba(64, 48, 21, 255), .{ .seed = 341, .count = 23, .reach = 0.071 * H, .width = 0.026 * H, .fall = 0.113 * H, .sweep = 0.52 });
+    b.addBlob(v3(-0.016 * H, 0.018 * H, 0.122 * H), v3(0.024 * H, 0.030 * H, 0.019 * H), 8, 12, CAP_DK);
+    b.addBlob(v3(-0.016 * H, 0.020 * H, 0.136 * H), v3(0.012 * H, 0.018 * H, 0.008 * H), 7, 11, EYE);
     b.setMat(.cloth);
     b.addBlob(v3(0, 0.045 * H, 0.004 * H), v3(0.132 * H, 0.098 * H, 0.108 * H), 10, 7, CLOAK);
     b.addBlob(v3(0, -0.010 * H, 0.012 * H), v3(0.118 * H, 0.062 * H, 0.098 * H), 9, 6, CLOAK_LT);
@@ -920,7 +930,6 @@ fn capMesh() rl.Mesh {
     b.setMat(.skin);
     art.mottled(&b, v3(0, 0.072 * H, 0.004 * H), v3(RIM, 0.090 * H, RIM * 0.94), 17, 32, CAP_DK, rgba(134, 31, 8, 255), 9);
     art.ruff(&b, v3(0, 0.042 * H, 0), RIM * 0.64, RIM * 0.59, GILL, rgba(136, 83, 40, 255), .{ .count = 31, .seed = 489, .reach = RIM * 0.30, .fall = 0.064 * H, .width = 0.015 * H });
-    b.addBlob(v3(0.016 * H, 0.114 * H, -0.012 * H), v3(RIM * 0.56, 0.052 * H, RIM * 0.53), 8, 6, CAP_COL);
     b.addBlob(v3(0, 0.042 * H, 0.006 * H), v3(RIM * 0.90, 0.022 * H, RIM * 0.85), 7, 7, GILL);
     b.addBlob(v3(0, -0.002 * H, RIM * 0.51), v3(RIM * 0.51, 0.046 * H, RIM * 0.34), 10, 16, GILL);
     b.setMat(.plain);
@@ -931,12 +940,12 @@ fn capMesh() rl.Mesh {
     while (w < 11) : (w += 1) {
         const a = rng.angle();
         const rr = rng.range(0.20, 0.88) * RIM;
-        const sz = rng.range(0.11, 0.22) * RIM;
+        const sz = rng.range(0.066, 0.16) * RIM;
         b.addBlob(
-            v3(mathx.cosf(a) * rr, 0.086 * H + 0.042 * H * (1.0 - rr / RIM), mathx.sinf(a) * rr * 0.94),
+            v3(mathx.cosf(a) * rr, 0.072 * H + 0.090 * H * @sqrt(1 - rr * rr / (RIM * RIM)) - 0.15 * sz, 0.004 * H + mathx.sinf(a) * rr * 0.94),
             v3(sz, sz * 0.42, sz),
-            5,
-            4,
+            6,
+            10,
             WART,
         );
     }
@@ -948,14 +957,35 @@ fn cloakMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.cloth);
     propart.clothInto(&b, &.{
-        .{ 0.005, -0.525, -0.018, 0.203, 0.192 },
-        .{ -0.003, -0.420, -0.006, 0.180, 0.166 },
-        .{ 0, -0.285, 0.002, 0.153, 0.152 },
-        .{ 0, -0.106, 0.001, 0.136, 0.135 },
-        .{ 0, -0.014, 0, 0.147, 0.141 },
-        .{ 0, 0.071, 0, 0.129, 0.128 },
+        .{ 0.005, -0.379, 0.004, 0.324, 0.266 },
+        .{ -0.003, -0.334, 0.010, 0.289, 0.235 },
+        .{ 0, -0.285, 0.018, 0.263, 0.219 },
+        .{ 0, -0.190, 0.030, 0.238, 0.197 },
+        .{ 0, -0.106, 0.018, 0.201, 0.166 },
+        .{ 0, -0.014, 0, 0.168, 0.141 },
+        .{ 0, 0.035, 0, 0.113, 0.105 },
+        .{ 0, 0.071, 0, 0.073, 0.074 },
     }, 0x1D55, HEM, CLOAK_LT, .{ .sides = 32, .ragged = true, .fold = 0.068, .scale = H });
+    const knot = waistPoint(1.18);
+    var last = waistPoint(0);
+    for (1..25) |i| {
+        const p = waistPoint(std.math.tau * @as(f32, @floatFromInt(i)) / 24);
+        b.addCapsule(last, p, 0.011 * H, 0.011 * H, 7, CORD);
+        last = p;
+    }
+    b.addBlob(knot, v3(0.029 * H, 0.022 * H, 0.022 * H), 6, 10, CORD);
+    for ([_]f32{ -1, 1 }) |side| {
+        const bend = v3((0.045 + side * 0.031) * H, -0.092 * H, (0.187 - side * 0.009) * H);
+        const end = v3((0.044 + side * 0.056) * H, (-0.186 + side * 0.023) * H, (0.228 - side * 0.023) * H);
+        art.plume(&b, knot, bend, end, v3(0.017 * H, 0, -0.004 * H), CORD, CAP_DK);
+        b.addBlob(end, v3(0.011 * H, 0.018 * H, 0.012 * H), 6, 8, WART);
+    }
     return b.toMesh();
+}
+
+fn waistPoint(a: f32) rl.Vector3 {
+    const t = 0.005 * @sin(2 * a - 0.7);
+    return mathx.scaleV(v3((0.118 - t) * @cos(a), 0.035 + t, (0.110 - t) * @sin(a)), H);
 }
 
 fn thighMesh(seed: u64) rl.Mesh {
@@ -1117,6 +1147,27 @@ pub const Ring = struct {
     }
 };
 
+
+test "mage cloth trails travel in both axes, rebounds and swells around the gathered fire" {
+    var k = Mage.spawn(mathx.zero3, 0, 1, 0.5);
+    const edge = v3(0, -0.379 * H, 0);
+    const center = foe.markOn(k.cloakMat, edge);
+    k.fwdB = 0.707;
+    k.latB = 0.707;
+    for (0..60) |_| k.trailCloak(1.0 / 60.0, WALK_SPEED);
+    k.pose();
+    const trail = mathx.subV(foe.markOn(k.cloakMat, edge), center);
+    try std.testing.expect(trail.x > 0.06 and trail.z < -0.06);
+    var rebound = false;
+    for (0..120) |_| {
+        k.trailCloak(1.0 / 60.0, 0);
+        if (k.cloakSpring.v < -0.1 and k.cloakSide.v < -0.1) rebound = true;
+    }
+    try std.testing.expect(rebound);
+    try std.testing.expect(@abs(k.cloakSpring.v) + @abs(k.cloakSide.v) < 0.01);
+    k.stageGather(1);
+    try std.testing.expect(k.cloakMat.m0 > k.scale * 1.09);
+}
 
 test "THE GATHER IS A REAL TELL, and the ball leaves inside the throw that follows it" {
     try std.testing.expect(LOB_WIND >= foe.TELL_MIN);

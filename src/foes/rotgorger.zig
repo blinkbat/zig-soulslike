@@ -1,4 +1,5 @@
 const art = @import("foeart.zig");
+const anim = @import("../core/anim.zig");
 const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
@@ -144,7 +145,11 @@ pub const Model = struct {
 };
 
 fn restPose() [N]rl.Vector3 {
-    return wolf.restPose(W);
+    var rest = wolf.restPose(W);
+    for ([_]usize{ EARL, EARR }, [_]f32{ 1, -1 }) |ear, side| {
+        rest[ear] = mathx.addV(rest[HEAD], v3(side * 0.049 * W, 0.047 * W, -0.021 * W));
+    }
+    return rest;
 }
 
 pub const Gorger = struct {
@@ -184,6 +189,8 @@ pub const Gorger = struct {
     justDied: bool = false,
     parry: foe.Parry = .{},
     motion: foe.StrokeMotion = .{},
+    stoop: anim.Spring = .{},
+    gnaw: anim.Spring = .{},
     deflect: foe.Deflect = .{},
     parried: bool = false,
     fade: f32 = 0,
@@ -330,7 +337,7 @@ pub const Gorger = struct {
             },
             .feed => {
                 self.speed = approach(self.speed, 0, ACCEL * 3.0 * dt);
-                if (self.t >= FEED_WIND and (self.t - dt) < FEED_WIND) {
+                if (self.meal != null and self.t >= FEED_WIND and (self.t - dt) < FEED_WIND) {
                     _ = self.vit.heal(FEED_HEAL);
                     self.fed = true;
                     self.ate = self.meal;
@@ -380,10 +387,13 @@ pub const Gorger = struct {
 
         self.speedS = approach(self.speedS, self.speed, GAIT_BLEND * dt);
         if (moved > 0) self.phase = mathx.wrap01(self.phase + moved / (wolf.strideFor(self.speed) * self.scale));
-        self.emitSpores(dt);
         if (self.state == .bite and self.t >= BITE_WIND and self.t - dt < BITE_WIND) sfx.world(.toad_chomp, self.pos);
         self.motion.tick(self.strokeTarget(), self.stunAmount(), dt);
+        _ = self.stoop.step(self.feedAmt(), 770, 0.73, dt);
+        const clamp = mathx.sinf((self.t - FEED_WIND) * 12.0);
+        _ = self.gnaw.step(if (self.feeding()) (1 + clamp) * 0.5 * self.feedAmt() else 0, 1100, 0.65, dt);
         self.pose();
+        self.emitSpores(dt);
         const at = BITE_WIND + BITE_STRIKE * BITE_IMPACT_K;
         const until: ?f32 = if (self.state == .bite) at - self.t else null;
         if (foe.catchMelee(self, foe.hurtReach(BITE_R, self.scale), BITE_FRONT_DOT, until)) {
@@ -449,7 +459,7 @@ pub const Gorger = struct {
             const from = if (feed)
                 foe.markOn(self.xf[HEAD], v3(0, 0, 0.10 * W))
             else
-                foe.markOn(self.xf[SPINE], v3(self.fxRng.signed() * 0.10 * W, 0.16 * W, 0));
+                foe.markOn(self.xf[CHEST], v3(self.fxRng.signed() * 0.075 * W, 0.235 * W, -0.064 * W));
             const a = self.fxRng.angle();
             const sp = self.fxRng.range(0.15, 0.55);
             foe.emitPart(&self.parts, &self.fxHead, .{
@@ -499,11 +509,12 @@ pub const Gorger = struct {
         const react = self.motion.reaction;
         const dk: f32 = if (self.state == .dead) mathx.clampF(self.t / (DEATH_DUR * 0.7), 0, 1) else 0;
         const bite = self.motion.body;
-        const feed = self.feedAmt();
+        const feed = self.stoop.v;
+        const chew = self.gnaw.v;
 
         const crouch = 0.30 * feed + 0.10 * react + 0.46 * dk;
         const pitch = 16.0 * self.motion.drive + 26.0 * feed - 8.0 * self.motion.load;
-        const breath = (mathx.sinf(self.elapsed * 1.5) * 0.007 + mathx.sinf(self.elapsed * 0.7 + self.seed * 4.0) * 0.005) * W;
+        const breath = (mathx.sinf(self.elapsed * 1.5) * 0.007 + mathx.sinf(self.elapsed * 0.7 + self.seed * 4.0) * 0.005) * W * (1 - dk);
 
         var wx: [N]rl.Matrix = undefined;
         wx[ROOT] = mul3(
@@ -518,18 +529,22 @@ pub const Gorger = struct {
 
         const neckPitch = flex * 0.4 + 4.0 * m - 10.0 * react - 30.0 * self.motion.load + 20.0 * self.motion.drive + 52.0 * feed;
         heromod.setJoint(&wx, &self.rest, NECK, CHEST, mul(rx(neckPitch - 22.0 * @abs(deflect)), ry(32.0 * deflect)));
-        heromod.setJoint(&wx, &self.rest, HEAD, NECK, rx(flex * 0.2 - 4.0 * m + 18.0 * react + 12.0 * bite + 24.0 * feed - 26.0 * dk));
-        const chew = if (self.feeding()) 9.0 + 9.0 * mathx.sinf(self.elapsed * 11.0) else 0;
-        heromod.setJoint(&wx, &self.rest, JAW, HEAD, rx(6.0 + 34.0 * self.motion.load + 8.0 * self.motion.drive + chew + 22.0 * @abs(deflect)));
+        const tug = 12 * feed * mathx.sinf(5.7 * self.elapsed + self.seed);
+        heromod.setJoint(&wx, &self.rest, HEAD, NECK, mul(rx(flex * 0.2 - 4.0 * m + 18.0 * react + 12.0 * bite + 24.0 * feed - 9 * chew - 26.0 * dk), rz(tug)));
+        heromod.setJoint(&wx, &self.rest, JAW, HEAD, rx(6.0 + 34.0 * self.motion.load + 8.0 * self.motion.drive + 25 * chew + 22.0 * @abs(deflect)));
 
-        const wag = mathx.sinf(self.elapsed * 3.4 + self.seed * 5.0) * (4.0 + 8.0 * m) * (1.0 - dk);
+        const tailBeat = self.elapsed * 3.4 + self.seed * 5.0;
+        const sweep = (4.0 + 8.0 * m) * (1.0 - dk);
+        const wag = mathx.sinf(tailBeat) * sweep;
         heromod.setJoint(&wx, &self.rest, TAIL0, ROOT, mul(ry(wag), rx(-8.0 + 18.0 * dk)));
-        heromod.setJoint(&wx, &self.rest, TAIL1, TAIL0, mul(ry(wag * 0.8), rx(6.0)));
-        heromod.setJoint(&wx, &self.rest, TAIL2, TAIL1, mul(ry(wag * 0.6), rx(8.0)));
+        heromod.setJoint(&wx, &self.rest, TAIL1, TAIL0, mul(ry(mathx.sinf(tailBeat - 0.52) * sweep * 0.9), rx(6.0)));
+        heromod.setJoint(&wx, &self.rest, TAIL2, TAIL1, mul(ry(mathx.sinf(tailBeat - 1.09) * sweep * 0.8), rx(8.0)));
         heromod.setJoint(&wx, &self.rest, EARL, HEAD, rz(-14.0 - 10.0 * react + 18 * art.glance(self.elapsed * 1.63, self.seed) * (1 - dk)));
-        heromod.setJoint(&wx, &self.rest, EARR, HEAD, rz(14.0 + 10.0 * react));
+        heromod.setJoint(&wx, &self.rest, EARR, HEAD, rz(14.0 + 10.0 * react - 13 * art.glance(self.elapsed * 1.39, self.seed + 0.24) * (1 - dk)));
 
-        wolf.legs(&wx, &self.rest, W, ph, g, stride, m * (1.0 - dk), crouch, dk * 0.6);
+        wolf.groundLegs(&wx, &self.rest, W, ph, g, stride, m * (1 - dk), .{
+            .scale = fs, .yaw = self.facing, .ground = self.pos.y + sink, .drop = PAW_DROP, .tuck = 0.6 * dk,
+        });
         self.xf = wx;
     }
 };
@@ -583,14 +598,24 @@ pub const Gorge = struct {
     }
 
     pub fn noteCorpse(self: *Gorge, at: rl.Vector3) void {
+        if (self.table[self.head].live) {
+            for (self.live()) |*g| {
+                if (g.meal == self.head) loseClaim(g);
+            }
+        }
         self.table[self.head] = .{ .pos = at, .live = true };
         self.head = (self.head + 1) % CARRION_CAP;
     }
 
-    fn nearest(self: *const Gorge, from: rl.Vector3) ?Gorger.Smelled {
+    fn loseClaim(g: *Gorger) void {
+        g.meal = null;
+        if (g.state == .feed) g.enter(.idle);
+    }
+
+    fn nearest(self: *const Gorge, from: rl.Vector3, spoken: *const [CARRION_CAP]bool) ?Gorger.Smelled {
         var best: ?Gorger.Smelled = null;
         for (&self.table, 0..) |*c, i| {
-            if (!c.edible()) continue;
+            if (spoken[i] or !c.edible()) continue;
             const d = mathx.distXZ(from, c.pos);
             if (best == null or d < best.?.d) best = .{ .at = c.pos, .i = i, .d = d };
         }
@@ -616,14 +641,10 @@ pub const Gorge = struct {
         var i: usize = 0;
         while (i < self.n) : (i += 1) {
             const g = &self.gorgers[i];
-            var smelled = self.nearest(g.pos);
-            if (smelled) |s| {
-                const mine = if (g.meal) |m| m == s.i else false;
-                if (spoken[s.i] and !mine) smelled = null;
-            }
             if (g.meal) |m| {
-                if (!self.table[m].edible()) g.meal = null;
+                if (!self.table[m].edible()) loseClaim(g);
             }
+            const smelled = if (g.state == .idle or g.state == .prowl) self.nearest(g.pos, &spoken) else null;
             if (g.update(dt, g.threat.aim(hero), bounds, blade, smelled)) |h| foe.worseBlow(&worst, h, g.pos, &g.threat);
             if (g.meal) |m| spoken[m] = true;
             if (g.ate) |m| {
@@ -715,7 +736,7 @@ fn withersMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0x60A9);
     b.setMat(.skin);
-    b.addBlob(v3(0, 0.005 * W, -0.050 * W), v3(0.168 * W, 0.152 * W, 0.300 * W), 10, 7, HIDE);
+    art.mottled(&b, v3(0, 0.005 * W, -0.050 * W), v3(0.168 * W, 0.152 * W, 0.300 * W), 13, 21, HIDE_DK, HIDE_LT, 8);
     b.addBlob(v3(0, -0.085 * W, -0.030 * W), v3(0.148 * W, 0.082 * W, 0.250 * W), 8, 6, BELLY);
     b.addBlob(v3(0, 0.110 * W, -0.070 * W), v3(0.120 * W, 0.060 * W, 0.185 * W), 8, 6, HIDE_DK);
     var i: u32 = 0;
@@ -723,12 +744,14 @@ fn withersMesh() rl.Mesh {
         const f = @as(f32, @floatFromInt(i)) / 6.0;
         const side: f32 = if (rng.float() < 0.5) 1.0 else -1.0;
         const cx = side * rng.range(0.02, 0.09) * W;
-        const cy = (0.164 - 0.020 * f) * W;
-        const cz = (-0.110 + 0.180 * f) * W;
-        const r = (0.070 - 0.032 * f) * W * rng.range(0.85, 1.15);
-        b.addBlob(v3(cx, cy + r * 0.30, cz), v3(r, r * 0.42, r * 0.92), 7, 6, CAP_COL);
-        b.addBlob(v3(cx, cy + r * 0.10, cz), v3(r * 0.86, r * 0.16, r * 0.80), 6, 5, CAP_DK);
-        b.addCapsule(v3(cx, cy - r * 0.30, cz), v3(cx, cy + r * 0.16, cz), r * 0.26, r * 0.20, 5, GILL);
+        const cy = (0.154 + 0.107 * @sin(f * std.math.pi) + rng.signed() * 0.014) * W;
+        const cz = (-0.23 + 0.33 * f) * W;
+        const r = (0.091 - 0.049 * f) * W * rng.range(0.85, 1.15);
+        const cap = v3(cx * 1.28, cy, cz - 0.028 * W);
+        b.addCapsule(v3(cx * 0.7, 0.082 * W, cz), cap, r * 0.37, r * 0.22, 8, GILL);
+        b.addBlob(cap, v3(r, r * 0.37, r * 0.92), 8, 13, CAP_COL);
+        b.addBlob(mathx.addV(cap, v3(0, -r * 0.21, 0)), v3(r * 0.89, r * 0.22, r * 0.82), 6, 11, CAP_DK);
+        b.addBlob(mathx.addV(cap, v3(side * r * 0.29, r * 0.326, 0)), v3(r * 0.19, r * 0.055, r * 0.14), 4, 7, GILL);
     }
     return b.toMesh();
 }
@@ -745,7 +768,12 @@ fn headMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, 0, 0.020 * W), v3(0.106 * W, 0.078 * W, 0.115 * W), 9, 7, HIDE);
-    b.addBlob(v3(0, 0.020 * W, 0.100 * W), v3(0.092 * W, 0.052 * W, 0.070 * W), 8, 6, HIDE_LT);
+    art.mottled(&b, v3(0, 0.020 * W, 0.100 * W), v3(0.092 * W, 0.052 * W, 0.070 * W), 10, 16, HIDE_DK, HIDE_LT, 9);
+    b.addBlob(v3(0, 0.032 * W, 0.156 * W), v3(0.049 * W, 0.033 * W, 0.024 * W), 7, 13, HIDE_DK);
+    for ([_]f32{ -1, 1 }) |side| {
+        b.addBlob(v3(side * 0.024 * W, 0.038 * W, 0.174 * W), v3(0.011 * W, 0.007 * W, 0.006 * W), 5, 8, GUM);
+        b.addCapsule(v3(side * 0.053 * W, -0.006 * W, 0.135 * W), v3(side * 0.067 * W, -0.066 * W, 0.151 * W), 0.015 * W, 0.005 * W, 8, TOOTH);
+    }
     b.setMat(.plain);
     b.addBlob(v3(0, -0.014 * W, 0.108 * W), v3(0.082 * W, 0.030 * W, 0.052 * W), 7, 5, GUM);
     var i: i32 = 0;
@@ -796,7 +824,9 @@ fn tailMesh(end: rl.Vector3, r: f32) rl.Mesh {
 fn earMesh(side: f32) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
-    b.addBlob(v3(side * 0.010 * W, 0.026 * W, -0.010 * W), v3(0.024 * W, 0.038 * W, 0.012 * W), 5, 5, HIDE_DK);
+    const tip = v3(side * 0.027 * W, (0.073 + side * 0.009) * W, -0.038 * W);
+    b.addCapsule(mathx.zero3, tip, 0.029 * W, 0.018 * W, 10, HIDE_DK);
+    b.addBlob(v3(side * 0.011 * W, 0.040 * W, -0.004 * W), v3(0.017 * W, 0.023 * W, 0.009 * W), 6, 10, GUM);
     return b.toMesh();
 }
 
@@ -817,18 +847,55 @@ fn lowerLegMesh(side: f32, len: f32, r: f32) rl.Mesh {
     return b.toMesh();
 }
 
+const PAW_DROP = 0.024 * W;
 fn pawMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
-    b.addBlob(v3(0, 0.024 * W, 0.020 * W), v3(0.054 * W, 0.034 * W, 0.065 * W), 7, 11, HIDE_DK);
+    b.addBlob(v3(0, 0.010 * W, 0.020 * W), v3(0.054 * W, 0.034 * W, 0.065 * W), 8, 12, HIDE_DK);
     for ([_]f32{ -1, 0, 1 }) |d| {
-        const toe = v3(d * 0.029 * W, 0.013 * W, (0.088 - 0.012 * @abs(d)) * W);
+        const toe = v3(d * 0.029 * W, -0.004 * W, (0.088 - 0.012 * @abs(d)) * W);
         b.addBlob(toe, v3(0.019 * W, 0.020 * W, 0.029 * W), 6, 8, HIDE);
         b.addCapsule(toe, mathx.addV(toe, v3(0, -0.014 * W, 0.047 * W)), 0.012 * W, 0.003 * W, 6, HIDE_DK);
     }
     return b.toMesh();
 }
 
+
+test "the gorger folds its hocks without driving pads and claws below ground" {
+    for ([_]f32{ 0.6, 1, 1.7 }) |fs| {
+        var g = Gorger.spawn(v3(0, 2, 1), 0.7, fs, 0.23);
+        for ([_]f32{ 0, WALK_SPEED, CHASE_SPEED, FEED_RUSH }) |speed| {
+            g.speedS = speed;
+            for (0..96) |i| {
+                g.phase = @as(f32, @floatFromInt(i)) / 96;
+                g.pose();
+                for ([_]usize{ wolf.HPAWL, wolf.HPAWR, wolf.PAWL, wolf.PAWR }) |paw| {
+                    const pad = foe.markOn(g.xf[paw], v3(0, -PAW_DROP, 0.020 * W));
+                    const claw = foe.markOn(g.xf[paw], v3(0, -0.021 * W, 0.135 * W));
+                    try std.testing.expect(@min(pad.y, claw.y) >= g.pos.y - 0.001 * fs);
+                    if (speed == 0) try std.testing.expectApproxEqAbs(g.pos.y, pad.y, 0.001 * fs);
+                }
+            }
+        }
+    }
+}
+
+test "the gorger pulls at the meal and a stagger cannot snap the muzzle upright" {
+    var g = Gorger.spawn(mathx.zero3, 0, 1, 0.4);
+    g.enter(.feed);
+    const nose = v3(0, 0.032 * W, 0.174 * W);
+    const high = foe.markOn(g.xf[HEAD], nose);
+    var peak: f32 = 0;
+    for (0..90) |_| {
+        _ = g.update(1.0 / 60.0, v3(0, 0, 4), 400, .{}, null);
+        peak = @max(peak, g.gnaw.v);
+    }
+    const low = foe.markOn(g.xf[HEAD], nose);
+    try std.testing.expect(high.y - low.y > 0.42 * W and peak > 0.8);
+    g.stagger(true);
+    g.pose();
+    try std.testing.expect(mathx.lenV(mathx.subV(low, foe.markOn(g.xf[HEAD], nose))) < 0.0001);
+}
 
 test "A CLEAN FIELD MAKES IT AN ORDINARY BEAST — nothing dead, nothing to break off for" {
     try std.testing.expectEqual(Choice.close, classify(6.0, 0, 1.0, 0.4, null, true, false));
@@ -911,6 +978,43 @@ test "TWO GORGERS MAY NOT SHARE ONE CARCASS" {
         if (x.vit.hp > HP_MAX * 0.4 + 1.0) fedN += 1;
     }
     try std.testing.expectEqual(@as(u32, 1), fedN);
+}
+
+test "a second gorger takes the nearest unclaimed carcass" {
+    var g = Gorge{ .model = undefined, .n = 2 };
+    for (g.live(), [_]f32{ -1, 1 }) |*x, side| {
+        x.* = Gorger.spawn(v3(side, 0, 0), 0, 1, 0.3);
+        x.vit.hp = HP_MAX * 0.4;
+    }
+    g.noteCorpse(v3(0, 0, 3));
+    g.noteCorpse(v3(0, 0, 5));
+    _ = g.update(1.0 / 60.0, v3(0, 0, -6), 400, .{});
+    try std.testing.expectEqual(@as(?usize, 0), g.gorgers[0].meal);
+    try std.testing.expectEqual(@as(?usize, 1), g.gorgers[1].meal);
+}
+
+test "a carcass that expires or is replaced during the wind cannot heal a gorger" {
+    const dt = 1.0 / 60.0;
+    for ([_]bool{ false, true }) |replace| {
+        var g = Gorge{ .model = undefined, .n = 1 };
+        const x = &g.gorgers[0];
+        x.* = Gorger.spawn(mathx.zero3, 0, 1, 0.3);
+        const before = HP_MAX * 0.4;
+        x.vit.hp = before;
+        g.noteCorpse(mathx.zero3);
+        x.meal = 0;
+        x.enter(.feed);
+        x.t = FEED_WIND - dt * 0.5;
+        if (replace) {
+            for (0..CARRION_CAP) |_| g.noteCorpse(v3(0, 0, 40));
+        } else {
+            g.table[0].t = CARRION_LIFE - dt * 0.5;
+        }
+        _ = g.update(dt, v3(0, 0, -6), 400, .{});
+        try std.testing.expect(x.meal == null and !x.feeding() and !x.fed and x.ate == null);
+        try std.testing.expectEqual(before, x.vit.hp);
+        try std.testing.expectEqual(replace, g.table[0].live);
+    }
 }
 
 test "A CARCASS GOES OFF — leave it long enough and there is nothing to come back for" {

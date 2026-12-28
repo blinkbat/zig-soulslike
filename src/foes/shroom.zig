@@ -99,13 +99,15 @@ comptime {
         @as(f32, @floatFromInt(FLING_DUST + FLING_PUFF + foe.hitParts(HIT_PUFF_HEAVY) + foe.WOUND_PARTS)));
 }
 
-const N = 6;
+const N = 8;
 const BODY = 0;
 const CAP = 1;
 const FOOTL = 2;
 const FOOTR = 3;
 const ARML = 4;
 const ARMR = 5;
+const EYES = 6;
+const MOUTH_BONE = 7;
 
 const REST = [N]rl.Vector3{
     v3(0, 0, 0),
@@ -114,6 +116,8 @@ const REST = [N]rl.Vector3{
     v3(-0.13, 0.05, 0.04),
     v3(0.24, 0.36 * H, 0.03),
     v3(-0.24, 0.36 * H, 0.03),
+    v3(0, 0.338 * H, 0.208),
+    v3(0.01, 0.25 * H, 0.231),
 };
 
 const Hull = foe.Hull;
@@ -121,6 +125,8 @@ const HULLS = [_]Hull{
     .{ .bone = BODY, .center = v3(0, 0.26 * H, 0), .radii = v3(0.27, 0.24 * H, 0.25) },
     .{ .bone = CAP, .center = v3(0.02, 0.055, 0), .radii = v3(0.46, 0.225, 0.43) },
 };
+const BELLY = Hull{ .bone = BODY, .center = v3(0, 0.12 * H, 0.04), .radii = v3(0.23, 0.12 * H, 0.21) };
+const LIPS = Hull{ .bone = MOUTH_BONE, .center = mathx.zero3, .radii = v3(0.083, 0.048, 0.033) };
 const State = enum { idle, hop, gather, fling, trip, recover, stunlight, stunheavy, dead };
 
 const Choice = enum { rest, wait, hop, fling };
@@ -525,7 +531,6 @@ pub const Shroom = struct {
 
     pub fn tryHit(self: *Shroom, blade: foe.Blade) void {
         if (self.state == .dead) return;
-        if (blade.active and !self.hullTouches(blade.a, blade.b, blade.r) and !self.hullTouches(blade.a0, blade.b0, blade.r)) return;
         const s = foe.reached(self, blade) orelse return;
         const heavy = foe.wounded(self, s, blade, .{ .light = 0.9, .heavy = 1.4 });
         self.emitPuff(s.contact, foe.hitParts(if (heavy) HIT_PUFF_HEAVY else HIT_PUFF_LIGHT));
@@ -616,13 +621,13 @@ pub const Shroom = struct {
         model.draw(self);
     }
 
-    fn hullTouches(self: *const Shroom, a: rl.Vector3, b: rl.Vector3, radius: f32) bool {
+    pub fn hullTouches(self: *const Shroom, a: rl.Vector3, b: rl.Vector3, radius: f32) bool {
         return foe.hullsTouch(&self.xf, &HULLS, a, b, radius);
     }
 
     fn lowest(self: *const Shroom) f32 {
         var low: f32 = 1e9;
-        for (HULLS) |hull| {
+        for (HULLS ++ [_]Hull{ BELLY, LIPS }) |hull| {
             const xf = self.xf[hull.bone];
             const c = foe.markOn(xf, hull.center);
             const r = hull.radii;
@@ -656,9 +661,17 @@ pub const Shroom = struct {
         const feet = mul3(mul(scaleM(fs, fs, fs), rx(self.footPitch)), ry(mathx.degrees(self.facing)), tr(self.pos.x, self.pos.y + self.lift, self.pos.z));
         self.xf[FOOTL] = mul(mul(rx(kickA), tr(REST[FOOTL].x, REST[FOOTL].y, REST[FOOTL].z)), feet);
         self.xf[FOOTR] = mul(mul(rx(-kickA), tr(REST[FOOTR].x, REST[FOOTR].y, REST[FOOTR].z)), feet);
-        const spread = lerpF(12.0, 84.0, mathx.clampF(self.posed[2], 0, 1));
-        self.xf[ARML] = mul(mul(rz(spread), tr(REST[ARML].x, REST[ARML].y, REST[ARML].z)), root);
-        self.xf[ARMR] = mul(mul(rz(-spread), tr(REST[ARMR].x, REST[ARMR].y, REST[ARMR].z)), root);
+        const reach = mathx.clampF(self.posed[2], 0, 1);
+        for ([_]usize{ ARML, ARMR }, [_]f32{ 1, -1 }) |arm, side| {
+            const swing = side * lerpF(-18, 8, reach) + wob * (1.4 - reach);
+            self.xf[arm] = mathx.placeAt(REST[arm], mul(rz(swing), ry(-side * (9 + 52 * reach))), root);
+        }
+        const phase = @mod(self.elapsed + 3.2 * self.seed, 3.2);
+        const blink = mathx.smoothstep(0, 0.085, @abs(phase - 0.16));
+        const brace = mathx.smoothstep(0.66, 0.94, sy);
+        const gasp = @max(reach, 1 - brace);
+        self.xf[EYES] = mathx.placeAt(REST[EYES], scaleM(1, 0.16 + 0.84 * blink * brace, 1), root);
+        self.xf[MOUTH_BONE] = mathx.placeAt(REST[MOUTH_BONE], scaleM(1 - 0.29 * gasp, 0.55 + 0.68 * gasp, 1), root);
         const raise = @max(0, self.pos.y + self.lift - self.lowest());
         for (&self.xf, 0..) |*xf, i| {
             if (i == FOOTL or i == FOOTR) {
@@ -838,6 +851,8 @@ fn buildMeshes() [N]rl.Mesh {
     mesh[FOOTR] = footMesh(-1);
     mesh[ARML] = armMesh(1);
     mesh[ARMR] = armMesh(-1);
+    mesh[EYES] = eyesMesh();
+    mesh[MOUTH_BONE] = mouthMesh();
     return mesh;
 }
 
@@ -845,13 +860,30 @@ fn bodyMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
     art.mottled(&b, HULLS[0].center, HULLS[0].radii, 14, 23, STALK_DK, rgba(107, 86, 54, 255), 7);
-    b.addBlob(v3(0, 0.12 * H, 0.04), v3(0.23, 0.12 * H, 0.21), 9, 16, STALK);
+    b.addBlob(BELLY.center, BELLY.radii, 9, 16, STALK);
     b.addCapsule(v3(0, 0.29 * H, 0), v3(0.01, 0.54 * H, 0), 0.21, 0.16, 14, STALK);
-    b.setMat(.plain);
-    b.addBlob(v3(0.01, 0.25 * H, 0.231), v3(0.098, 0.060, 0.033), 9, 17, MOUTH);
     for ([_]f32{ -1, 1 }) |s| {
-        b.addBlob(v3(s * 0.135, 0.29 * H, 0.211), v3(0.026, 0.015, 0.009), 5, 8, STALK_DK);
-        b.addBlob(v3(s * 0.167, 0.255 * H, 0.192), v3(0.012, 0.009, 0.008), 5, 7, STALK_DK);
+        b.addBlob(v3(s * 0.16, 0.267 * H, 0.168), v3(0.046, 0.022, 0.028), 7, 12, rgba(94, 52, 28, 255));
+    }
+    return b.toMesh();
+}
+
+fn mouthMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.plain);
+    b.addBlob(LIPS.center, LIPS.radii, 9, 17, MOUTH);
+    b.addBlob(v3(0, -0.021, 0.024), v3(0.044, 0.013, 0.009), 6, 12, rgba(66, 21, 13, 255));
+    return b.toMesh();
+}
+
+fn eyesMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.plain);
+    for ([_]f32{ -1, 1 }) |s| {
+        const eye = v3(s * 0.121, s * 0.009 * H, 0);
+        b.addBlob(eye, v3(0.034, 0.024, 0.017), 7, 12, STALK_DK);
+        b.addBlob(mathx.addV(eye, v3(0, -0.003, 0.010)), v3(0.024, 0.018, 0.015), 7, 12, MOUTH);
+        b.addBlob(mathx.addV(eye, v3(-0.006, 0.003, 0.024)), v3(0.005, 0.004, 0.003), 4, 7, WART);
     }
     return b.toMesh();
 }
@@ -898,8 +930,26 @@ fn armMesh(side: f32) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.11, -0.05, 0.02), 0.045, 0.038, 7, STALK);
-    b.addBlob(v3(side * 0.12, -0.055, 0.02), v3(0.045, 0.04, 0.04), 4, 8, STALK_DK);
+    b.addBlob(v3(side * 0.12, -0.055, 0.02), v3(0.043, 0.038, 0.04), 7, 10, STALK);
+    for ([_]f32{ -1, 0, 1 }) |finger| {
+        b.addCapsule(v3(side * 0.129, -0.059, 0.02 + 0.019 * finger), v3(side * (0.17 - 0.01 * @abs(finger)), -0.087 + 0.008 * finger, 0.018 + 0.031 * finger), 0.017, 0.013, 7, STALK_DK);
+    }
     return b.toMesh();
+}
+
+test "sporeling braces with a squint and throws the hands forward below the cap" {
+    var s = Shroom.spawn(mathx.zero3, 0, 1, 0.4);
+    const open = s.xf[EYES].m5;
+    s.posed[0] = 0.62;
+    s.pose();
+    try std.testing.expect(s.xf[EYES].m5 < 0.2 * open);
+    s.posed = .{ 1, 0, 1, 0 };
+    s.pose();
+    for ([_]usize{ ARML, ARMR }, [_]f32{ 1, -1 }) |arm, side| {
+        const hand = foe.markOn(s.xf[arm], v3(0.12 * side, -0.055, 0.02));
+        try std.testing.expect(hand.z > 0.13);
+        try std.testing.expect(hand.y + 0.038 < s.xf[CAP].m13 + HULLS[1].center.y - HULLS[1].radii.y);
+    }
 }
 
 test "the fling is only chosen where it can land, and rooted it can only tremble" {

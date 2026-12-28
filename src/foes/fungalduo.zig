@@ -292,7 +292,7 @@ const SW_HEAVY_WIND_KEYS = [_]PoseKey{
 
 const SW_HEAVY_KEYS = [_]PoseKey{
     .{ .t = 0.00, .p = .{ .lean = -21.0, .head = 18.0, .rsh = -72.0, .rabd = 5.0, .rel = 46.0, .lsh = -72.0, .lel = 46.0, .clasp = SW_HEAVY_CLASP, .tilt = 178.0 } },
-    .{ .t = 0.42, .p = .{ .lean = 33.0, .head = -18.0, .rsh = 88.0, .rabd = 4.0, .rel = 8.0, .lsh = 88.0, .lel = 8.0, .clasp = SW_HEAVY_CLASP, .tilt = 66.0 }, .ease = .snap },
+    .{ .t = 0.42, .p = .{ .lean = 33.0, .head = -18.0, .rsh = 88.0, .rabd = 4.0, .rel = 8.0, .lsh = 88.0, .lel = 8.0, .clasp = SW_HEAVY_CLASP, .tilt = 66.0 }, .ease = .accel },
     .{ .t = 1.00, .p = .{ .lean = 27.0, .head = -14.0, .rsh = 80.0, .rabd = 6.0, .rel = 13.0, .lsh = 80.0, .lel = 13.0, .clasp = SW_HEAVY_CLASP, .tilt = 48.0 } },
 };
 
@@ -641,16 +641,20 @@ const SW_CROWD_HOLD: f32 = 3.2;
 
 pub const SwModel = struct {
     bone: [N]rl.Mesh,
+    brim: rl.Mesh,
     mat: rl.Material,
 
     pub fn init(shader: rl.Shader) SwModel {
-        return .{ .bone = swBones(), .mat = gfx.material(shader, "fungal swordsman") };
+        return .{ .bone = swBones(), .brim = swBrim(), .mat = gfx.material(shader, "fungal swordsman") };
     }
     pub fn setShader(self: *SwModel, sh: rl.Shader) void {
         self.mat.shader = sh;
     }
     pub fn draw(self: *const SwModel, k: *const Swordsman) void {
-        for (0..N) |i| rl.drawMesh(self.bone[i], self.mat, k.xf[i]);
+        const floor = k.pos.y + foe.rigSink(0.46, k.scale, k.fade);
+        rl.drawMesh(self.bone[ROOT], self.mat, foe.floorDrape(k.xf[ROOT], floor, 0.21 * H, 0.22 * H));
+        for (1..N) |i| rl.drawMesh(self.bone[i], self.mat, k.xf[i]);
+        rl.drawMesh(self.brim, self.mat, brimFrame(k));
     }
 };
 
@@ -729,6 +733,7 @@ pub const Swordsman = struct {
     parry: foe.Parry = .{},
     parried: bool = false,
     deflect: foe.Deflect = .{},
+    brimSpring: anim.Spring = .{},
 
     xf: [N]rl.Matrix = undefined,
     rest: [N]rl.Vector3 = undefined,
@@ -1000,6 +1005,7 @@ pub const Swordsman = struct {
 
         heromod.advanceGait(&self.phase, &self.moving, &self.fwdB, &self.latB, &self.speedS, dt, movedDist / self.scale, moveSpeed, moveYaw, self.facing);
         self.settlePose(dt);
+        followBrim(self, dt);
         self.wpnWas = self.bladeSeg();
         if (self.state != .lunge and self.state != .back and self.cutFall.lift > 0) self.hop = self.cutFall.step(dt);
         self.pose();
@@ -1154,16 +1160,20 @@ fn mgHarm(hpFrac: f32) f32 {
 
 pub const MgModel = struct {
     bone: [N]rl.Mesh,
+    brim: rl.Mesh,
     mat: rl.Material,
 
     pub fn init(shader: rl.Shader) MgModel {
-        return .{ .bone = mgBones(), .mat = gfx.material(shader, "fungal magus") };
+        return .{ .bone = mgBones(), .brim = mgBrim(), .mat = gfx.material(shader, "fungal magus") };
     }
     pub fn setShader(self: *MgModel, sh: rl.Shader) void {
         self.mat.shader = sh;
     }
     pub fn draw(self: *const MgModel, k: *const Magus) void {
-        for (0..N) |i| rl.drawMesh(self.bone[i], self.mat, k.xf[i]);
+        const floor = k.pos.y + foe.rigSink(0.46, k.scale, k.fade);
+        rl.drawMesh(self.bone[ROOT], self.mat, foe.floorDrape(k.xf[ROOT], floor, 0.297 * H, 0.22 * H));
+        for (1..N) |i| rl.drawMesh(self.bone[i], self.mat, k.xf[i]);
+        rl.drawMesh(self.brim, self.mat, brimFrame(k));
     }
 };
 
@@ -1242,6 +1252,7 @@ pub const Magus = struct {
     fxAccum: f32 = 0,
     fxRng: mathx.Rng = mathx.Rng.init(7),
     rng: mathx.Rng = mathx.Rng.init(11),
+    brimSpring: anim.Spring = .{},
 
     xf: [N]rl.Matrix = undefined,
     rest: [N]rl.Vector3 = undefined,
@@ -1544,6 +1555,7 @@ pub const Magus = struct {
 
         heromod.advanceGait(&self.phase, &self.moving, &self.fwdB, &self.latB, &self.speedS, dt, movedDist / self.scale, moveSpeed, moveYaw, self.facing);
         self.settlePose(dt);
+        followBrim(self, dt);
         self.pose();
     }
 
@@ -1671,6 +1683,21 @@ pub const Magus = struct {
     }
 };
 
+fn followBrim(k: anytype, dt: f32) void {
+    const blade = @TypeOf(k.*) == Swordsman;
+    const carry = if (blade) SW_CARRY else MG_CARRY;
+    const load = if (blade) (k.rsh - carry.rsh) * 0.061 else -(k.lsh - carry.lsh) * 0.103;
+    const target = if (k.state == .dead) 0 else load - 8 * k.stunAmount();
+    _ = k.brimSpring.step(target, if (blade) 280 else 154, 0.49, dt);
+}
+
+fn brimFrame(k: anytype) rl.Matrix {
+    const blade = @TypeOf(k.*) == Swordsman;
+    const roll = mathx.clampF(k.twist * -0.12, -6, 6);
+    const pitch = mathx.clampF(k.brimSpring.v, -13, if (blade) 3 else 2);
+    return mathx.mul3(mathx.rx(pitch), mathx.rz(roll), k.xf[HEAD]);
+}
+
 fn poseBody(self: anytype, deathDur: f32) void {
     const fs = foe.rigScale(self.scale, self.fade);
     const sink = foe.rigSink(0.46, self.scale, self.fade);
@@ -1696,7 +1723,7 @@ fn poseBody(self: anytype, deathDur: f32) void {
     }, facingDeg, self.pos);
 
     if (!dead) {
-        heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, SOLES);
+        heromod.foeLegPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, SOLES);
     }
 
     const rest = self.rest;
@@ -1722,11 +1749,11 @@ fn poseBody(self: anytype, deathDur: f32) void {
     setLocal(&wx, NECK, rest, mathx.rx(self.headPitch * 0.30 + 8.0 * dk - 6.0 * stun));
     setLocal(&wx, HEAD, rest, mathx.mul3(
         mathx.rx(self.headPitch * 0.70 + 16.0 * dk - 30.0 * stun),
-        mathx.ry(-0.5 * pel.prot),
+        mathx.ry(-0.5 * pel.prot + (if (@TypeOf(self.*) == Swordsman) @as(f32, -6) else 9) * idleAmt * art.glance(self.elapsed * 0.61 - 0.19, self.seed)),
         mathx.rz(wonk * 1.2 - 1.1 * swyLag - 0.8 * nod + 4.5 * idleAmt * art.glance(self.elapsed * 0.61, self.seed)),
     ));
 
-    if (dead) heromod.deadLegs(&wx, rest, dk);
+    if (dead) heromod.deadLegs(&wx, self.rest, SOLES, self.pos.y + sink, self.facing, dk);
 
     const armStun = -56.0 * stun;
     const busy = mathx.clampF(mathx.smoothstep(10.0, 46.0, @abs(self.rsh)), 0, 1);
@@ -1739,6 +1766,37 @@ fn poseBody(self: anytype, deathDur: f32) void {
     setLocal(&wx, WRL, rest, mathx.rz(8.0));
 
     setLocal(&wx, HELD, rest, heromod.staffFit(self.tilt - (self.rsh - swing)));
+    if (@TypeOf(self.*) == Swordsman) {
+        const clasp = mathx.smoothstep(0.12, 0.94, self.clasp / SW_HEAVY_CLASP);
+        if (clasp > 0) {
+            const phase = mathx.clampF((self.rsh + 72) / 160, 0, 1);
+            const arc = mathx.radians(45 + 68 * phase);
+            const hilt = foe.markOn(wx[CHEST], v3(0, rest[SHR].y - rest[CHEST].y + 0.235 * H * @cos(arc), 0.235 * H * @sin(arc)));
+            const from = rl.math.quaternionFromMatrix(mathx.mul(wx[HELD], mathx.scaleM(1 / fs, 1 / fs, 1 / fs)));
+            const to = rl.math.quaternionFromMatrix(mathx.mul(heromod.staffFit(self.tilt + 12), mathx.ry(facingDeg)));
+            const frame = rl.math.quaternionToMatrix(rl.math.quaternionSlerp(from, to, clasp));
+            const axis = v3(frame.m4, frame.m5, frame.m6);
+            for ([_]usize{ SHR, SHL }, [_]usize{ ELR, ELL }, [_]usize{ WRR, WRL }, [_]f32{ -1, 1 }) |sh, el, wr, side| {
+                const shoulder = foe.markOn(wx[sh], mathx.zero3);
+                const wrist = foe.markOn(wx[wr], mathx.zero3);
+                const elbow = foe.markOn(wx[el], mathx.zero3);
+                const grip = mathx.subV(hilt, mathx.scaleV(axis, 0.084 * H * fs));
+                const reach = mathx.normV(mathx.subV(grip, shoulder));
+                const target = if (wr == WRR) hilt else mathx.subV(grip, mathx.scaleV(reach, 0.028 * H * fs));
+                const out = foe.markOn(mathx.ry(facingDeg), v3(side * 0.85, -0.5, -0.4));
+                const hint = mathx.lerpV(mathx.normV(mathx.subV(elbow, shoulder)), out, clasp);
+                const down = mathx.lerpV(mathx.normV(mathx.subV(wrist, elbow)), if (wr == WRR) mathx.scaleV(axis, -1) else reach, clasp);
+                const palm = v3(wx[wr].m8, wx[wr].m9, wx[wr].m10);
+                heromod.armTo(&wx, rest, sh, el, wr, mathx.lerpV(wrist, target, clasp), hint, down, palm);
+            }
+            wx[HELD] = mathx.mul3(mathx.scaleM(fs, fs, fs), frame, mathx.tr(wx[WRR].m12, wx[WRR].m13, wx[WRR].m14));
+        }
+    }
+    if (dead) {
+        const blade = @TypeOf(self.*) == Swordsman;
+        const end = if (blade) SW_BLADE_LEN + 0.041 * H else -STAFF_LEN * 0.42;
+        wx[HELD] = foe.restOnFloor(wx[HELD], mathx.zero3, v3(0, end, 0), self.pos.y + sink + 0.026 * H * fs);
+    }
     self.xf = wx;
 }
 
@@ -1806,8 +1864,8 @@ fn shelf(b: *Builder, at: rl.Vector3, ang: f32, out: f32, thick: f32, col: rl.Co
     const mid = v3(at.x + c * out * 0.55, at.y, at.z + sn * out * 0.55);
     const wide = out * (0.58 + 0.42 * @abs(c));
     const deep = out * (0.58 + 0.42 * @abs(sn));
-    b.addBlob(mid, v3(wide, thick, deep), 3, 9, col);
-    b.addBlob(v3(mid.x, mid.y - thick * 0.85, mid.z), v3(wide * 0.86, thick * 0.42, deep * 0.86), 3, 8, GILL);
+    art.mottled(b, mid, v3(wide, thick, deep), 7, 15, col, RIND_LT, 6);
+    b.addBlob(v3(mid.x, mid.y - thick * 0.85, mid.z), v3(wide * 0.86, thick * 0.42, deep * 0.86), 5, 13, GILL);
 }
 
 fn crust(b: *Builder, rng: *mathx.Rng, at: rl.Vector3, r: rl.Vector3, n: u32, col: rl.Color) void {
@@ -1816,8 +1874,9 @@ fn crust(b: *Builder, rng: *mathx.Rng, at: rl.Vector3, r: rl.Vector3, n: u32, co
         const a = rng.angle();
         const t = rng.range(-0.8, 0.9);
         const sz = rng.range(0.13, 0.30);
+        const ring = 0.95 * @sqrt(1 - 0.72 * 0.72 * t * t);
         b.addBlob(
-            v3(at.x + mathx.cosf(a) * r.x * 0.94, at.y + t * r.y * 0.72, at.z + mathx.sinf(a) * r.z * 0.94),
+            v3(at.x + mathx.cosf(a) * r.x * ring, at.y + t * r.y * 0.72, at.z + mathx.sinf(a) * r.z * ring),
             v3(r.x * sz, r.y * sz * rng.range(0.35, 0.75), r.z * sz * 0.55),
             5,
             4,
@@ -1861,35 +1920,56 @@ fn swChest() rl.Mesh {
     b.addBlob(v3(0, -0.008 * H, 0.014 * H), v3(0.134 * H, 0.070 * H, 0.108 * H), 9, 7, RIND_LT);
     var i: u32 = 0;
     while (i < 11) : (i += 1) {
-        const a = rng.angle();
+        const a = rng.range(-3.1, -0.06);
         const back = 0.5 - 0.5 * mathx.sinf(a);
-        const tier = rng.range(0.02, 0.13) * H;
+        const tier = rng.range(-0.016, 0.087) * H;
         shelf(
             &b,
             v3(0, 0.030 * H + tier, 0),
             a,
-            (0.10 + 0.13 * back) * H * rng.range(0.82, 1.15),
+            (0.083 + 0.065 * back) * H * rng.range(0.82, 1.15),
             rng.range(0.012, 0.026) * H,
             if (rng.float() < 0.35) RIND_DK else RIND,
         );
     }
-    shelf(&b, v3(0, 0.006 * H, 0), mathx.radians(196.0), 0.20 * H, 0.030 * H, RIND_DK);
+    for ([_]f32{ -1, 1 }) |side| {
+        for (0..3) |j| {
+            const u = @as(f32, @floatFromInt(j));
+            const p = v3(side * (0.053 + 0.018 * u) * H, (0.071 - 0.027 * u) * H, (0.105 - 0.012 * u) * H);
+            const tip = v3(side * (0.142 - 0.014 * u) * H, p.y + 0.013 * H, 0.057 * H);
+            b.addCapsule(p, tip, 0.020 * H, 0.009 * H, 10, RIND_LT);
+            b.addCapsule(mathx.addV(p, v3(0, 0.012 * H, 0.012 * H)), tip, 0.007 * H, 0.004 * H, 7, rgba(88, 46, 17, 255));
+        }
+    }
     crust(&b, &rng, v3(0, 0.040 * H, 0), v3(0.150 * H, 0.106 * H, 0.116 * H), 7, WART);
     return b.toMesh();
 }
 
-fn swHead() rl.Mesh {
+fn fringe(b: *Builder, magus: bool) void {
+    var rng = mathx.Rng.init(if (magus) 231 else 825);
+    const rim = if (magus) MG_RIM else 0.142 * H;
+    const count: usize = if (magus) 25 else 22;
+    for (0..count) |i| {
+        const t = (@as(f32, @floatFromInt(i)) + rng.signed() * 0.16) / @as(f32, @floatFromInt(count - 1));
+        const a = lerpF(0.49, std.math.tau - 0.49, t);
+        const x = mathx.sinf(a);
+        const z = mathx.cosf(a);
+        const y = (if (magus) @as(f32, 0.036) else 0.049) * H;
+        const root = v3(x * rim * 0.71, y, z * rim * 0.68);
+        const bend = v3(x * rim * 0.97, y - 0.018 * H, z * rim * 0.89);
+        const length = if (magus) rng.range(0.052, 0.089) else rng.range(0.033, 0.052);
+        const end = v3(x * rim * 1.04, y - length * H, z * rim * 0.96);
+        art.plume(b, root, bend, end, mathx.scaleV(v3(z, 0, -x), rim * 0.135), GILL, if (magus) CAP_COL else RIND_LT);
+    }
+}
+
+fn swBrim() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0x6C21);
     b.setMat(.skin);
-    art.mottled(&b, v3(0, 0.052 * H, 0.020 * H), v3(0.140 * H, 0.032 * H, 0.124 * H), 10, 24, RIND_DK, rgba(96, 51, 19, 255), 8);
-    b.addBlob(v3(0, 0.074 * H, -0.008 * H), v3(0.096 * H, 0.026 * H, 0.086 * H), 4, 9, RIND_DK);
-    b.addBlob(v3(0, 0.026 * H, 0.026 * H), v3(0.086 * H, 0.030 * H, 0.078 * H), 6, 8, GILL);
-    b.addBlob(v3(0, 0.010 * H, 0.006 * H), v3(0.062 * H, 0.028 * H, 0.058 * H), 6, 7, GILL);
-    b.setMat(.plain);
-    b.addBlob(v3(0.026 * H, 0.020 * H, 0.099 * H), v3(0.011 * H, 0.009 * H, 0.009 * H), 5, 5, EYE);
-    b.addBlob(v3(-0.024 * H, 0.019 * H, 0.099 * H), v3(0.010 * H, 0.009 * H, 0.009 * H), 5, 5, EYE);
-    b.setMat(.skin);
+    fringe(&b, false);
+    art.mottled(&b, v3(0, 0.061 * H, 0.013 * H), v3(0.143 * H, 0.035 * H, 0.124 * H), 13, 25, RIND_DK, rgba(96, 51, 19, 255), 8);
+    art.mottled(&b, v3(0, 0.074 * H, -0.008 * H), v3(0.096 * H, 0.026 * H, 0.086 * H), 9, 19, RIND, rgba(64, 32, 13, 255), 8);
     var w: u32 = 0;
     while (w < 6) : (w += 1) {
         const a = rng.range(-2.2, 2.2);
@@ -1900,6 +1980,18 @@ fn swHead() rl.Mesh {
             4,
             CAP_DK,
         );
+    }
+    return b.toMesh();
+}
+
+fn swHead() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.skin);
+    b.addBlob(v3(0, 0.019 * H, 0.046 * H), v3(0.084 * H, 0.051 * H, 0.083 * H), 11, 17, GILL);
+    for ([_]f32{ -1, 1 }) |s| {
+        const eye = v3(s * 0.032 * H, 0.018 * H, 0.122 * H);
+        b.addBlob(eye, v3(0.015 * H, 0.008 * H, 0.009 * H), 6, 10, EYE);
+        b.addCapsule(v3(s * 0.009 * H, 0.024 * H, 0.128 * H), v3(s * 0.062 * H, 0.037 * H, 0.093 * H), 0.007 * H, 0.013 * H, 8, RIND_DK);
     }
     return b.toMesh();
 }
@@ -1955,18 +2047,19 @@ comptime {
     std.debug.assert(MG_RIM > SHOULDER_HALF * 1.35 and MG_RIM < SHOULDER_HALF * 2.4);
 }
 
-fn mgHead() rl.Mesh {
+fn mgBrim() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0x3B90);
+    for ([_]f32{ -1, 1 }) |s| {
+        const root = v3(s * 0.078 * H, 0.037 * H, 0.137 * H);
+        const stem = v3(s * 0.097 * H, (-0.061 + 0.006 * s) * H, 0.154 * H);
+        b.addCapsule(root, stem, 0.009 * H, 0.005 * H, 8, CAP_DK);
+        b.addBlob(stem, v3(0.012 * H, 0.019 * H, 0.012 * H), 7, 11, WART);
+    }
     b.setMat(.skin);
     art.mottled(&b, v3(0, 0.062 * H, 0), v3(MG_RIM, 0.070 * H, MG_RIM * 0.94), 15, 28, CAP_DK, rgba(104, 21, 18, 255), 11);
-    b.addBlob(v3(0.012 * H, 0.098 * H, -0.010 * H), v3(MG_RIM * 0.58, 0.044 * H, MG_RIM * 0.55), 9, 7, CAP_COL);
+    fringe(&b, true);
     b.addBlob(v3(0, 0.030 * H, 0.002 * H), v3(MG_RIM * 0.92, 0.020 * H, MG_RIM * 0.87), 11, 7, GILL);
-    b.addBlob(v3(0, -0.004 * H, MG_RIM * 0.42), v3(MG_RIM * 0.44, 0.041 * H, MG_RIM * 0.29), 10, 15, GILL);
-    b.setMat(.plain);
-    b.addBlob(v3(0.028 * H, -0.005 * H, MG_RIM * 0.68), v3(0.013 * H, 0.011 * H, 0.010 * H), 5, 5, EYE);
-    b.addBlob(v3(-0.028 * H, -0.006 * H, MG_RIM * 0.68), v3(0.012 * H, 0.010 * H, 0.010 * H), 5, 5, EYE);
-    b.setMat(.skin);
     var w: u32 = 0;
     while (w < 13) : (w += 1) {
         const a = rng.angle();
@@ -1974,13 +2067,25 @@ fn mgHead() rl.Mesh {
         const sz = rng.range(0.09, 0.19) * MG_RIM;
         b.addBlob(
             v3(mathx.cosf(a) * rr, 0.058 * H + 0.070 * H * @sqrt(1 - (rr / MG_RIM) * (rr / MG_RIM)), mathx.sinf(a) * rr * 0.94),
-            v3(sz, sz * 0.44, sz),
-            5,
-            4,
-            CAP_DK,
+            v3(sz, sz * 0.39, sz),
+            6,
+            10,
+            mathx.lerpColor(CAP_DK, WART, rng.range(0.16, 0.86)),
         );
     }
     b.addBlob(v3(-MG_RIM * 0.74, 0.046 * H, -MG_RIM * 0.52), v3(MG_RIM * 0.26, 0.020 * H, MG_RIM * 0.22), 5, 4, CAP_DK);
+    return b.toMesh();
+}
+
+fn mgHead() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.skin);
+    b.addBlob(v3(0, -0.004 * H, MG_RIM * 0.42), v3(MG_RIM * 0.44, 0.051 * H, MG_RIM * 0.32), 12, 17, GILL);
+    for ([_]f32{ -1, 1 }) |s| {
+        const eye = v3(s * 0.034 * H, -0.005 * H, MG_RIM * 0.71);
+        b.addBlob(eye, v3(0.012 * H, 0.015 * H, 0.010 * H), 7, 10, EYE);
+        b.addCapsule(mathx.addV(eye, v3(0, -0.009 * H, 0)), v3(s * 0.038 * H, -0.035 * H, 0.122 * H), 0.005 * H, 0.002 * H, 6, WART);
+    }
     return b.toMesh();
 }
 
@@ -2040,7 +2145,11 @@ fn forearmMesh(side: f32) rl.Mesh {
 fn handMesh(side: f32) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
-    b.addBlob(v3(side * 0.004 * H, -0.028 * H, 0), v3(0.032 * H, 0.040 * H, 0.026 * H), 6, 5, FLESH);
+    b.addBlob(v3(side * 0.004 * H, -0.028 * H, 0), v3(0.032 * H, 0.040 * H, 0.026 * H), 8, 13, FLESH);
+    for ([_]f32{ -1, 0, 1 }) |lane| {
+        const p = v3(side * 0.018 * H, (-0.031 + lane * 0.016) * H, 0.014 * H);
+        b.addCapsule(p, mathx.addV(p, v3(-side * 0.032 * H, -0.005 * H, 0.008 * H)), 0.010 * H, 0.009 * H, 8, RIND_LT);
+    }
     return b.toMesh();
 }
 
@@ -2049,13 +2158,24 @@ fn swordMesh() rl.Mesh {
 // `Mat.steel`'s specular is catastrophic on a FACE — a blinding `pow(nh,96)` however dark it was authored.
     b.setMat(.plain);
     const half = 0.030 * H;
-    inline for (.{ .{ 0.00, 0.42, 1.00 }, .{ 0.42, 0.78, 0.84 }, .{ 0.78, 1.00, 0.62 } }) |seg| {
-        const y0 = SW_BLADE_LEN * seg[0];
-        const y1 = SW_BLADE_LEN * seg[1];
-        b.addCube(v3(0, (y0 + y1) * 0.5, 0), v3(half * 2.0 * seg[2], y1 - y0, half * 0.50), STEEL);
+    const blade = [_][2]f32{ .{ 0, 1 }, .{ 0.40, 0.94 }, .{ 0.78, 0.82 }, .{ 0.97, 0.55 }, .{ 1.045, 0.075 } };
+    for (blade[0 .. blade.len - 1], blade[1..]) |a, z| {
+        for ([_]f32{ -1, 1 }) |face| {
+            for ([_]f32{ -1, 1 }) |edge| {
+                const ridge = face * half * 0.32;
+                const p = v3(0, a[0] * SW_BLADE_LEN, ridge * a[1]);
+                const q = v3(edge * half * a[1], p.y, 0);
+                const r = v3(edge * half * z[1], z[0] * SW_BLADE_LEN, 0);
+                const s = v3(0, r.y, ridge * z[1]);
+                const normal = mathx.normV(v3(edge * 0.32, (a[1] - z[1]) * half * 0.32 / (r.y - p.y), face));
+                if (edge == face) {
+                    b.quad(p, q, r, s, normal, STEEL);
+                } else {
+                    b.quad(s, r, q, p, normal, STEEL_DK);
+                }
+            }
+        }
     }
-    b.addCube(v3(0, SW_BLADE_LEN * 0.48, 0), v3(half * 0.78, SW_BLADE_LEN * 0.90, half * 0.62), STEEL_DK);
-    b.addCube(v3(0, SW_BLADE_LEN + 0.026 * H, 0), v3(half * 0.62, 0.058 * H, half * 0.40), STEEL);
     b.setMat(.steel);
     b.addCube(v3(0, 0, 0), v3(0.150 * H, 0.022 * H, 0.030 * H), STEEL_DK);
     b.addBlob(v3(0, -0.116 * H, 0), v3(0.026 * H, 0.024 * H, 0.026 * H), 6, 5, STEEL_DK);
@@ -2071,11 +2191,16 @@ fn swordMesh() rl.Mesh {
     return b.toMesh();
 }
 
-/// The shaft spans −0.55..+0.45 of its length about the HELD origin, ferrule near the butt.
 fn staffMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0x2E6D);
     const top = STAFF_LEN * 0.58;
+    const bud = v3(0, top + 0.028 * H, -0.006 * H);
+    for ([_]f32{ -1, 1 }) |side| {
+        const fork = v3(0.061 * H * side, top - 0.006 * H, 0);
+        b.addCapsule(v3(0, top - 0.096 * H, 0), fork, 0.016 * H, 0.010 * H, 8, RIND);
+        b.addCapsule(fork, mathx.addV(bud, v3(0.069 * H * side, 0.024 * H, 0.020 * H)), 0.010 * H, 0.004 * H, 7, RIND_LT);
+    }
     const foot = -STAFF_LEN * 0.42;
     b.setMat(.bark);
     b.addCapsule(v3(0, foot, 0), v3(0, top * 0.72, 0.012 * H), 0.021 * H, 0.026 * H, 7, RIND_DK);
@@ -2083,7 +2208,8 @@ fn staffMesh() rl.Mesh {
     b.addBlob(v3(0, foot, 0), v3(0.026 * H, 0.020 * H, 0.026 * H), 4, 6, CAP_DK);
     b.addCapsule(v3(0, -0.050 * H, 0), v3(0, 0.062 * H, 0), 0.031 * H, 0.031 * H, 7, CAP_DK);
     b.setMat(.skin);
-    b.addBlob(v3(0, top + 0.028 * H, -0.006 * H), v3(0.070 * H, 0.052 * H, 0.066 * H), 8, 7, CAP_COL);
+    b.addBlob(bud, v3(0.070 * H, 0.052 * H, 0.066 * H), 10, 16, CAP_COL);
+    b.addBlob(mathx.addV(bud, v3(0, 0.012 * H, 0.059 * H)), v3(0.025 * H, 0.019 * H, 0.012 * H), 7, 11, EYE);
     b.addBlob(v3(0, top + 0.004 * H, -0.006 * H), v3(0.058 * H, 0.016 * H, 0.054 * H), 7, 6, GILL);
     var i: u32 = 0;
     while (i < 5) : (i += 1) {
@@ -2935,21 +3061,45 @@ test "THE MAGUS COMES BACK UP OUT OF REACH, and a stagger through the fade spend
     try std.testing.expect(caught.state == .stunheavy);
 }
 
+test "the heavy guard and orb cast lift the cap rims without unseating the stalks" {
+    inline for (.{ Swordsman, Magus }) |T| {
+        var k = T.spawn(mathx.zero3, 0, 1, 0.33);
+        const blade = T == Swordsman;
+        k.enter(if (blade) .heavy_wind else .orb_wind);
+        var lift: f32 = 0;
+        for (0..120) |_| {
+            _ = k.update(1.0 / 120.0, v3(0, 0, if (blade) 1.6 else 9), 400, .{});
+            const cap = brimFrame(&k);
+            const head = k.xf[HEAD];
+            const joint = foe.markOn(head, mathx.zero3);
+            try std.testing.expect(mathx.lenV(mathx.subV(joint, foe.markOn(cap, mathx.zero3))) < 0.0001);
+            const rim = v3(0, 0, 0.12 * H);
+            const delta = mathx.subV(foe.markOn(cap, rim), foe.markOn(head, rim));
+            lift = @max(lift, (delta.x * head.m4 + delta.y * head.m5 + delta.z * head.m6) / k.scale);
+        }
+        try std.testing.expect(lift > 0.014);
+    }
+}
+
 test "THE OVERHEAD IS ACTUALLY TWO-HANDED — the off fist is ON the hilt, measured, not asserted by its name" {
     const dt = 1.0 / 120.0;
     var k = Swordsman.spawn(mathx.zero3, 0, 1.0, 0.0);
-    const carry = mathx.lenV(mathx.subV(rl.math.vector3Transform(mathx.zero3, k.xf[WRL]), rl.math.vector3Transform(mathx.zero3, k.xf[HELD])));
+    const palm = v3(0.004 * H, -0.028 * H, 0);
+    const handle = v3(0, -0.084 * H, 0);
+    const carry = mathx.lenV(mathx.subV(foe.markOn(k.xf[WRL], palm), foe.markOn(k.xf[HELD], handle)));
     k.enter(.heavy_wind);
     var worst: f32 = 0;
     var t: f32 = 0;
     while (t < SW_HEAVY_WIND + SW_HEAVY_DUR) : (t += dt) {
         _ = k.update(dt, v3(0, 0, 1.6), 400.0, .{});
+        if (t >= SW_HEAVY_WIND - 0.08 and t < SW_HEAVY_WIND)
+            try std.testing.expect(k.xf[HELD].m13 > k.xf[HEAD].m13);
         if (t < SW_HEAVY_WIND) continue;
-        worst = @max(worst, mathx.lenV(mathx.subV(rl.math.vector3Transform(mathx.zero3, k.xf[WRL]), rl.math.vector3Transform(mathx.zero3, k.xf[HELD]))));
+        worst = @max(worst, mathx.lenV(mathx.subV(foe.markOn(k.xf[WRL], palm), foe.markOn(k.xf[HELD], handle))));
     }
     std.debug.print("\n  overhead grip: the off fist stays within {d:.2} m of the hilt through the stroke (carried, it is {d:.2} m off)\n", .{ worst, carry });
     try std.testing.expect(worst < carry * 0.5);
-    try std.testing.expect(worst < 0.45);
+    try std.testing.expect(worst < 0.032 * H);
 }
 
 test "A BEATEN MAGUS LEAVES SOONER AND COMES BACK ROUND QUICKER" {

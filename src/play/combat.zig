@@ -862,8 +862,8 @@ pub const SPELLS_BANK = [_]SpellRow{
     .{ .spell = .bolt,   .name = "Chaos Bolt",   .fp = 8,  .scroll = .scroll_bolt,   .says = "A thrown stone of chaos. Crosses the ground, and cover stops it.",     .blow = BOLT_HIT },
     .{ .spell = .roots,  .name = "Roots",        .fp = 12, .scroll = .scroll_roots,  .says = "Holds a body where it stands and bleeds it while it is held.",        .drip = ROOT_HOLD * ROOT_DPS },
     .{ .spell = .rime,   .name = "Rime Breath",  .fp = 15, .scroll = .scroll_rime,   .says = "A cone of cold, held out for as long as the breath lasts. Slows what it touches.", .drip = RIME_DUR * RIME_DPS },
-    .{ .spell = .levin,  .name = "Levin Strike", .fp = 11, .scroll = .scroll_levin,  .says = "Lands on one body the frame it is cast. Staggers anything that is not a boss.", .blow = LEVIN_HIT,  .reach = LEVIN_REACH },
-    .{ .spell = .siphon, .name = "Siphon",       .fp = 13, .scroll = .scroll_siphon, .says = "Drinks a share of what the body actually loses. No stagger.",          .blow = SIPHON_HIT, .reach = SIPHON_REACH },
+    .{ .spell = .levin,  .name = "Levin Strike", .fp = 11, .scroll = .scroll_levin,  .says = "Lightning strikes one body the frame it is cast.", .blow = LEVIN_HIT,  .reach = LEVIN_REACH },
+    .{ .spell = .siphon, .name = "Siphon",       .fp = 13, .scroll = .scroll_siphon, .says = "Drinks a share of what the body actually loses.",          .blow = SIPHON_HIT, .reach = SIPHON_REACH },
     .{ .spell = .lance,  .name = "Ember Lance",  .fp = 14, .scroll = .scroll_lance,  .says = "A held line of fire that spits every body standing in it.",           .blow = LANCE_HIT,  .reach = LANCE_REACH },
     .{ .spell = .sunder, .name = "Sunder",       .fp = 16, .scroll = .scroll_sunder, .says = "Breaks a guard inside sword reach. The one sorcery cast in the fight.", .blow = SUNDER_HIT, .reach = SUNDER_REACH },
     .{ .spell = .babble, .name = "Babble",       .fp = 19, .scroll = .scroll_babble, .says = "Takes a body's aim away. It swings at whatever is nearest, you included.", .blow = BABBLE_HIT,  .reach = BABBLE_REACH },
@@ -1848,7 +1848,7 @@ pub const Gold = Souls;
 
 pub const Souls = struct {
     total: u32 = 0,
-    shown: f32 = 0,
+    shown: f64 = 0,
 
     pub fn gain(self: *Souls, n: u32) void {
         self.total +|= n;
@@ -1857,7 +1857,7 @@ pub const Souls = struct {
     pub fn spend(self: *Souls, n: u32) bool {
         if (self.total < n) return false;
         self.total -= n;
-        self.shown = minF(self.shown, @floatFromInt(self.total));
+        self.shown = @min(self.shown, @as(f64, @floatFromInt(self.total)));
         return true;
     }
 
@@ -1869,18 +1869,16 @@ pub const Souls = struct {
     }
 
     pub fn tick(self: *Souls, dt: f32) void {
-        const goal: f32 = @floatFromInt(self.total);
+        const goal: f64 = @floatFromInt(self.total);
         if (self.shown >= goal) {
             self.shown = goal;
             return;
         }
-        self.shown = minF(goal, self.shown + maxF((goal - self.shown) * SOUL_ROLL_RATE, SOUL_ROLL_FLOOR) * dt);
+        self.shown = @min(goal, self.shown + @max((goal - self.shown) * SOUL_ROLL_RATE, SOUL_ROLL_FLOOR) * dt);
     }
 
-    /// **THROUGH A `u64` AND CAPPED ON THE TOTAL.** `maxInt(u32)` has no f32 that represents it — the nearest is 2^32 — so a saturated total rolls `shown` to a float ONE PAST the type it was being cast into, and that cast is illegal rather than merely wrong. `maxF` is the NaN guard.
     pub fn display(self: *const Souls) u32 {
-        const n: u64 = @intFromFloat(@floor(maxF(self.shown, 0)));
-        return @intCast(@min(n, self.total));
+        return @intFromFloat(@min(@as(f64, @floatFromInt(self.total)), @max(self.shown, 0)));
     }
 };
 
@@ -2025,7 +2023,7 @@ test "THE ROOTS COST MORE THAN THE BOLT AND DEAL LESS — a control tool, not a 
     try std.testing.expect(spellDamage(.roots) < spellDamage(.bolt));
 }
 
-test "THE LEVIN BUYS THE STAGGER AND NOTHING ELSE — the heaviest poise the hero owns, at middling damage" {
+test "Levin deals pure lightning at middling cost and damage" {
     try std.testing.expect(spellFp(.levin) > spellFp(.bolt) and spellFp(.levin) < spellFp(.roots));
     try std.testing.expect(spellDamage(.levin) < spellDamage(.bolt));
     try std.testing.expect(LEVIN_HIT.poise > 30.0);
@@ -2484,6 +2482,17 @@ test "a drip tops out at max, cannot raise the dead, and REFRESHES rather than s
     _ = d.hit(.{ .dmg = 500 });
     dr.tick(1.0 / 60.0, &d);
     try std.testing.expect(!dr.active() and d.hp <= 0);
+}
+
+test "large purses settle on the exact last coin even at high frame rates" {
+    for ([_]u32{ 3_000_000, 16_777_217, std.math.maxInt(u32) }) |total| {
+        var purse = Gold{};
+        purse.gain(total);
+        for (0..1200) |_| purse.tick(1.0 / 240.0);
+        try std.testing.expectEqual(total, purse.display());
+        try std.testing.expect(purse.spend(1));
+        try std.testing.expectEqual(total - 1, purse.display());
+    }
 }
 
 test "souls roll UP to a kill's payout and never overshoot it" {

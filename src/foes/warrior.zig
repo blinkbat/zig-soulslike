@@ -431,6 +431,7 @@ pub fn moveClock(role: Role, mv: usize) Clock {
 pub const Model = struct {
     bone: [N]rl.Mesh,
     kit: [SPEC.len]rl.Mesh,
+    mantle: [SPEC.len]rl.Mesh,
     shield: rl.Mesh,
     mat: rl.Material,
 
@@ -439,13 +440,17 @@ pub const Model = struct {
         // ROWS ARE ADDRESSED BY THE ROLE AND FILLED OFF `KIT`, so a third role is a compile error at the switch rather
         // than an `undefined` slot drawn as a stray mesh — `draw` reads them at `@intFromEnum(w.role)`.
         var kit: [SPEC.len]rl.Mesh = undefined;
-        inline for (KIT) |row| kit[@intFromEnum(row.role)] = switch (row.role) {
-            .shieldman => maceMesh(),
-            .greatsword => greatswordMesh(),
-        };
+        var mantle: [SPEC.len]rl.Mesh = undefined;
+        inline for (KIT) |row| {
+            kit[@intFromEnum(row.role)] = switch (row.role) {
+                .shieldman => maceMesh(),
+                .greatsword => greatswordMesh(),
+            };
+            mantle[@intFromEnum(row.role)] = mantleMesh(row.role);
+        }
         var bone = archermod.bareSkeleton();
         bone[WPN] = kit[@intFromEnum(Role.shieldman)];
-        return .{ .bone = bone, .kit = kit, .shield = shieldMesh(), .mat = mat };
+        return .{ .bone = bone, .kit = kit, .mantle = mantle, .shield = shieldMesh(), .mat = mat };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
@@ -455,6 +460,7 @@ pub const Model = struct {
             if (i == WPN) continue;
             rl.drawMesh(self.bone[i], self.mat, w.xf[i]);
         }
+        rl.drawMesh(self.mantle[@intFromEnum(w.role)], self.mat, w.mantleXf());
         rl.drawMesh(self.kit[@intFromEnum(w.role)], self.mat, w.xf[WPN]);
         if (w.role == .shieldman and !w.shieldGone) rl.drawMesh(self.shield, self.mat, shieldXf(w));
     }
@@ -537,6 +543,7 @@ pub const Warrior = struct {
 
     shieldFix: rl.Matrix = undefined,
     poseSprings: anim.SpringBank(12) = .{},
+    mantleTwist: anim.Spring = .{},
     xf: [N]rl.Matrix = undefined,
     rest: [N]rl.Vector3 = undefined,
     wpnWas: [2]rl.Vector3 = .{ mathx.zero3, mathx.zero3 },
@@ -563,6 +570,7 @@ pub const Warrior = struct {
         w.shieldFix = rl.math.matrixIdentity();
         if (role == .shieldman) w.setMaceWind(0, 0) else w.setCarry(0);
         w.poseSprings.seat(w.poseChannels());
+        w.mantleTwist.set(w.twist);
         w.pose();
         if (role == .shieldman) {
             const frame = mul(scaleM(w.scale, w.scale, w.scale), mul3(rx(SH_RAKE_X), rz(SH_RAKE_Z), ry(mathx.degrees(w.facing))));
@@ -772,6 +780,7 @@ pub const Warrior = struct {
         var target = self.poseChannels();
         self.poseSprings.chase(&target, if (self.state == .swing) 14000 else 6500, 0.76, 0.96, dt);
         self.applyPoseChannels(target);
+        _ = self.mantleTwist.step(self.twist, 490, 0.54, dt);
         if (self.state != .swing and self.cutFall.lift > 0) self.hop = self.cutFall.step(dt);
         self.pose();
         self.takeParry();
@@ -1492,9 +1501,10 @@ pub const Warrior = struct {
             .lift = sink + self.hop,
         }, facingDeg, self.pos);
 
-        const legsTaken = dead or kn > 0.001 or self.leaping();
-        if (!legsTaken) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, runB, self.fwdB, self.latB, solePatches);
+        if (dead) {
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink + self.hop, self.facing, dk);
+        } else if (kn <= 0.001 and !self.leaping()) {
+            heromod.foeLegPair(&wx, &self.rest, self.pos.y, self.phase, m, runB, self.fwdB, self.latB, solePatches);
         }
         self.poseUpper(&wx, dk, stun, kn, dead, prot);
         heromod.deflectUpper(&wx, self.deflect.spring.v, self.facing, false);
@@ -1503,6 +1513,13 @@ pub const Warrior = struct {
         const seg = self.weaponSeg();
         self.wpnWas = self.wpnIs orelse seg;
         self.wpnIs = seg;
+    }
+
+    fn mantleXf(self: *const Warrior) rl.Matrix {
+        const lag = mathx.clampF((self.mantleTwist.v - self.twist) * 0.36, -13, 13);
+        const gait = self.moving * mathx.sinf(self.phase * std.math.tau - 0.72);
+        const drag = if (self.role == .shieldman) @as(f32, 2.5) else 4;
+        return mathx.placeAt(MANTLE_PIN, mul(ry(lag), rz(gait * drag)), self.xf[CHEST]);
     }
 
     fn poseTwoHanded(self: *const Warrior, wx: *[N]rl.Matrix, fs: f32) void {
@@ -1557,13 +1574,11 @@ pub const Warrior = struct {
         setLocal(wx, NECK, rest, rx(self.headPitch * 0.4 + 12.0 * dk - 10.0 * stun * (1.0 - kn) + KNEEL_HEAD * kn * 0.4));
         setLocal(wx, SKULL, rest, mul3(
             rx(self.headPitch * 0.6 + 20.0 * dk - (32.0 * stun + 24.0 * brk) * (1.0 - kn) + KNEEL_HEAD * kn * 0.6),
-            ry(self.headYaw - self.twist * 0.3),
+            ry(self.headYaw - self.twist * 0.3 - (if (self.role == .shieldman) @as(f32, 0.36) else 0.60) * prot * gait),
             rz(wonk + (if (self.role == .shieldman) @as(f32, -4.5) else 3.2) * art.glance(self.elapsed * 0.53, self.seed) * (1 - dk) + 14.0 * dk - 1.2 * heromod.armSwing(self.phase - 0.08) * gait),
         ));
 
-        if (dead) {
-            heromod.deadLegs(wx, rest, dk);
-        } else if (kn > 0.001) {
+        if (!dead and kn > 0.001) {
             const fs = self.rigScale();
             const body = mul3(scaleM(fs, fs, fs), ry(mathx.degrees(self.facing)), heromod.rootAt(self.pos));
             const forward = mathx.headingDir(self.facing);
@@ -1785,6 +1800,30 @@ pub const Muster = struct {
 };
 
 
+const MANTLE_PIN = v3(0, 0.109 * H, 0);
+
+fn mantleMesh(role: Role) rl.Mesh {
+    var b = Builder.figure();
+    const guard = role == .shieldman;
+    const side: f32 = if (guard) -1 else 1;
+    const dark = if (guard) rgba(43, 12, 12, 255) else rgba(18, 24, 34, 255);
+    const light = if (guard) BLAZON else rgba(51, 68, 83, 255);
+    b.setMat(.cloth);
+    propart.clothInto(&b, &.{
+        .{ side * 0.022, if (guard) -0.044 else -0.065, -0.006, 0.157, 0.118 },
+        .{ side * 0.015, -0.018, -0.006, 0.155, 0.108 },
+        .{ side * 0.007, 0.008, -0.004, 0.117, 0.093 },
+        .{ 0, 0.022, 0, 0.072, 0.068 },
+        .{ 0, 0.016, 0, 0.035, 0.037 },
+    }, if (guard) 2391 else 9372, dark, light, .{ .scale = H, .sides = 29, .ragged = true, .hemLo = -0.024, .hemHi = 0.009, .mix = 0.78 });
+    const pin = v3(side * 0.051 * H, -0.014 * H, 0.098 * H);
+    b.setMat(.steel);
+    b.addBlob(pin, v3(0.023 * H, 0.022 * H, 0.010 * H), 6, 10, RUST);
+    b.addBlob(mathx.addV(pin, v3(0, 0, 0.006 * H)), v3(0.014 * H, 0.014 * H, 0.009 * H), 6, 9, STEEL);
+    b.addCapsule(mathx.addV(pin, v3(-side * 0.013 * H, 0.015 * H, 0.006 * H)), mathx.addV(pin, v3(side * 0.022 * H, -0.023 * H, 0.013 * H)), 0.004 * H, 0.002 * H, 7, IRON_LT);
+    return b.toMesh();
+}
+
 fn maceMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(5507);
@@ -1829,8 +1868,12 @@ fn greatswordMesh() rl.Mesh {
     const fz = FIST_Z;
     const guardY = fy + GS_GUARD;
 
-
-    b.setMat(.cloth);
+    b.setMat(.steel);
+    b.addBlob(v3(0, guardY, fz), v3(0.034 * H, 0.035 * H, 0.019 * H), 7, 10, IRON_DK);
+    for ([_]f32{ -1, 1 }) |face| {
+        b.addBlob(v3(0, guardY, fz + face * 0.017 * H), v3(0.018 * H, 0.023 * H, 0.006 * H), 6, 9, BLAZON);
+        b.addCapsule(v3(0, guardY - 0.012 * H, fz + face * 0.022 * H), v3(0, guardY + 0.015 * H, fz + face * 0.022 * H), 0.004 * H, 0.002 * H, 7, STEEL);
+    }
     for ([_]f32{ -1, 1 }) |side| {
         art.plume(&b, v3(0, guardY, fz), v3(side * 0.064 * H, guardY - 0.018 * H, fz), v3(side * 0.124 * H, guardY + 0.073 * H, fz), v3(0, 0.019 * H, 0), IRON_DK, RUST);
     }
@@ -1983,7 +2026,13 @@ fn shieldMesh() rl.Mesh {
         }
     }
     b.addCapsule(v3(0, 0.012 * H, 0.028 * H), v3(0, 0.168 * H, 0.027 * H), 0.011 * H, 0.005 * H, 8, IRON_LT);
-    b.addCapsule(v3(0, 0.012 * H, 0.020 * H), v3(0, 0.012 * H, 0.034 * H), 0.030 * H, 0.020 * H, 9, IRON_LT);
+    b.addBlob(v3(0, 0.012 * H, 0.029 * H), v3(0.041 * H, 0.040 * H, 0.014 * H), 9, 16, IRON_DK);
+    b.addDome(v3(0, 0.012 * H, 0.037 * H), v3(0, 0, 1), 0.026 * H, 13, IRON_LT);
+    for (0..8) |j| {
+        const a = @as(f32, @floatFromInt(j)) * std.math.tau / 8;
+        const p = v3(0.032 * H * @cos(a), (0.012 + 0.032 * @sin(a)) * H, 0.038 * H);
+        b.addBlob(p, v3(0.004 * H, 0.004 * H, 0.004 * H), 4, 7, HAFT_LT);
+    }
     b.addBox(v3(0, 0.012 * H, 0.026 * H), v3(SH_HALF * 0.82, 0, 0), v3(0, 0.0105 * H, 0), v3(0, 0, 0.005 * H), IRON_DK);
     b.setMat(.cloth);
     b.addBox(v3(0, -0.115 * H, 0.028 * H), v3(kiteHalf(0.62) * 0.80, 0, 0), v3(0, 0.020 * H, 0), v3(0, 0, 0.002 * H), BLAZON);
@@ -2010,9 +2059,29 @@ const SH_RAKE_X = -9.0;
 const SH_RAKE_Z = 4.0;
 
 fn shieldXf(w: *const Warrior) rl.Matrix {
-    return mul(w.shieldFix, w.xf[WRL]);
+    const shield = mul(w.shieldFix, w.xf[WRL]);
+    if (w.state != .dead) return shield;
+    const floor = w.pos.y + foe.rigSink(foe.SINK_HUMANOID, w.scale, w.fade);
+    return foe.restOnFloor(shield, SH_GRIP, v3(0, -SH_BOT, 0), floor + SH_THICK * w.scale);
 }
 
+
+test "the mantle trails both weapon swings without leaving the collar" {
+    for ([_]Role{ .shieldman, .greatsword }) |role| {
+        var w = Warrior.spawnAs(role, v3(1, 2, 3), 0.4, 1.5, 0.3);
+        try std.testing.expectEqual(w.twist, w.mantleTwist.v);
+        w.debugSwing(0);
+        var lag: f32 = 0;
+        for (0..90) |_| {
+            _ = w.update(1.0 / 60.0, v3(1, 2, 5), 200, .{});
+            const pin = foe.markOn(w.xf[CHEST], MANTLE_PIN);
+            const collar = foe.markOn(w.mantleXf(), mathx.zero3);
+            try std.testing.expect(mathx.lenV(mathx.subV(pin, collar)) < 0.0001);
+            lag = @max(lag, @abs(w.mantleTwist.v - w.twist));
+        }
+        try std.testing.expect(lag > 1);
+    }
+}
 
 test "the role table, the enum and the map's foe kinds agree" {
     try std.testing.expectEqual(Role.shieldman, roleOf(.shieldman).?);

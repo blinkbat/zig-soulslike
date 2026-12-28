@@ -216,6 +216,43 @@ pub fn segLen(rest: [N]rl.Vector3, i: usize, w: f32) f32 {
     return 0;
 }
 
+pub const Footing = struct {
+    scale: f32,
+    yaw: f32,
+    ground: f32,
+    drop: f32,
+    tuck: f32 = 0,
+};
+
+pub fn groundLegs(wx: *[N]rl.Matrix, rest: *const [N]rl.Vector3, w: f32, ph: [4]f32, g: Gait, stride: f32, m: f32, foot: Footing) void {
+    const facing = mul(mathx.scaleM(foot.scale, foot.scale, foot.scale), ry(mathx.degrees(foot.yaw)));
+    for (LIMBS, ph) |limb, phase| {
+        const top, const mid, const low, const paw = limb.bones;
+        const parent: usize = @intCast(PARENT[top]);
+        const joint = foe.markOn(wx[parent], mathx.subV(rest[top], rest[parent]));
+        const height = (joint.y - foot.ground) / foot.scale;
+        const at = pawAt(phase, g, stride, w);
+        const dy = (height - foot.drop - at.y * m) * (1 - foot.tuck);
+        const upper = rest[top].y - rest[mid].y;
+        const shank = rest[mid].y - rest[low].y;
+        const pastern = rest[low].y - rest[paw].y;
+        const reach = upper + shank + pastern - 0.0001;
+        const span = @sqrt(@max(0, reach * reach - dy * dy));
+        const dz = mathx.clampF(-at.z * m, -span, span);
+        const flat = limbChain(upper, shank + pastern, dy, dz, limb.bend);
+        const hock = -0.45 * flat.lower;
+        const y = shank + pastern * mathx.cosf(mathx.radians(hock));
+        const z = pastern * mathx.sinf(mathx.radians(hock));
+        const chain = limbChain(upper, @sqrt(y * y + z * z), dy, dz, limb.bend);
+        const knee = chain.lower - mathx.degrees(std.math.atan2(z, y));
+        wx[top] = mul3(rx(chain.upper), facing, heromod.rootAt(joint));
+        heromod.setJoint(wx, rest, mid, top, rx(knee));
+        heromod.setJoint(wx, rest, low, mid, rx(hock));
+        const roll = 190 * at.y * m / w;
+        heromod.setJoint(wx, rest, paw, low, rx(-chain.upper - knee - hock + roll));
+    }
+}
+
 pub fn limbChain(a: f32, b: f32, dy: f32, dz: f32, bend: f32) struct { upper: f32, lower: f32 } {
     const want = @sqrt(dy * dy + dz * dz);
     const d = mathx.clampF(want, @abs(a - b) + 1e-4, a + b - 1e-4);

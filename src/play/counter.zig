@@ -132,7 +132,9 @@ pub const Counter = struct {
                 } else {
                     for (STOCK) |k| {
                         if (n >= MAX_ROWS) break;
-                        out[n] = .{ .kind = k, .coin = item.price(k) };
+                        const price = item.price(k);
+                        if (price == 0) continue;
+                        out[n] = .{ .kind = k, .coin = price };
                         n += 1;
                     }
                 }
@@ -260,6 +262,24 @@ test "A SHOP TAKES COIN AND GIVES A THING, AND WILL NOT DO IT ON AN EMPTY PURSE"
     c.take(&h, &bag);
     try std.testing.expectEqual(Counter.Said.sold, c.said);
     try std.testing.expect(h.gold.total - paid < item.price(sell[0].kind.?));
+}
+
+test "a live price of zero takes stock off the shelf" {
+    const price = &item.PRICE[@intFromEnum(STOCK[0])];
+    const before = price.*;
+    defer price.* = before;
+    price.* = 0;
+    var h = std.mem.zeroInit(heromod.Hero, .{});
+    var bag = item.Bag{};
+    var c = Counter{};
+    c.begin(.shop);
+    var buf: [MAX_ROWS]Row = undefined;
+    const list = c.rows(&h, &bag, &buf);
+    try std.testing.expectEqual(STOCK.len - 1, list.len);
+    for (list) |r| try std.testing.expect(r.kind != STOCK[0]);
+    c.take(&h, &bag);
+    try std.testing.expectEqual(Counter.Said.no_coin, c.said);
+    try std.testing.expectEqual(@as(u16, 0), bag.count(STOCK[0]));
 }
 
 test "THE SMITH EATS STONES AND COIN, ONE TIER AT A TIME, AND STOPS AT THE CAP" {

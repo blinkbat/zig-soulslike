@@ -229,11 +229,13 @@ pub fn floatShoalMesh(shader: rl.Shader) rl.Model {
 
 pub const HANG_SPAN: f32 = 5.2;
 pub const HANG_H: f32 = 4.6;
+const HANG_ARC = std.math.pi * 0.82;
+pub const HANG_TOP = 0.06 + HANG_H / @sin(HANG_ARC) + 0.20;
 pub const HANG_LIGHT_Y: f32 = 2.40;
 
 fn sparY(x: f32) f32 {
     const t = mathx.clampF((x + HANG_SPAN * 0.5) / HANG_SPAN, 0, 1);
-    return 0.06 + HANG_H * mathx.sinf(std.math.pi * t * 0.82) / mathx.sinf(std.math.pi * 0.82);
+    return 0.06 + HANG_H * mathx.sinf(std.math.pi * t * 0.82) / mathx.sinf(HANG_ARC);
 }
 
 pub fn hangCurtainMesh(shader: rl.Shader) rl.Model {

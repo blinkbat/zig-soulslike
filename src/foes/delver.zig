@@ -1,3 +1,4 @@
+const alongBone = foe.alongBone;
 const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
@@ -186,7 +187,7 @@ comptime {
         foe.hitParts(HIT_CHIP_HEAVY) + foe.WOUND_PARTS);
 }
 
-const N = 16;
+const N = 19;
 const BODY = 0;
 const HEAD = 1;
 const ARML = 2;
@@ -204,6 +205,9 @@ const KNEEL = 12;
 const KNEER = 13;
 const FOOTL = 14;
 const FOOTR = 15;
+const MUZZLE = 16;
+const FAN_L = 17;
+const FAN_R = 18;
 const WAIST = v3(0, 0.34, -0.04);
 const HIND_UPPER = v3(0, -0.19, -0.015);
 const HIND_LOWER = v3(0, -0.17, 0.04);
@@ -234,6 +238,9 @@ const REST = [N]rl.Vector3{
     HIND_UPPER,
     HIND_LOWER,
     HIND_LOWER,
+    v3(0, -0.02, 0.18),
+    v3(0.070, -0.04, 0.216),
+    v3(-0.070, -0.04, 0.216),
 };
 
 /// The far end of the middle digging claw, in the CLAW BONE'S own frame — what the stroke swings and what `parryable` hands over. MEASURED off the mesh (the ogre's club law).
@@ -245,7 +252,7 @@ const NAILS = [_][8]f32{
 const CLAW_TIP = v3(NAILS[1][3], NAILS[1][4], NAILS[1][5]);
 fn nailLine(side: f32, i: usize) [3]rl.Vector3 {
     const c = NAILS[i];
-    return .{ v3(side * c[0], c[1], c[2]), v3(side * (c[0] + c[3]) * 0.5, (c[1] + c[4]) * 0.5 + 0.035, (c[2] + c[5]) * 0.5), v3(side * c[3], c[4], c[5]) };
+    return .{ v3(side * c[0], c[1], c[2]), v3(side * (c[0] + c[3]) * 0.5, (c[1] + c[4]) * 0.5 + 0.075, (c[2] + c[5]) * 0.5), v3(side * c[3], c[4], c[5]) };
 }
 
 /// DEGREES at the shoulder — the lateral half of `swing`. The shoulder sits 0.34 m off the axis and the claw rides ~1.2 m out, so this is SOLVED against the crossing: the tip must pass THROUGH the body's own forward line inside the strike window.
@@ -982,12 +989,11 @@ pub const Delver = struct {
         self.enterStun(if (foe.parryBroke(self)) .stunheavy else .stunlight);
     }
 
-    fn hullTouches(self: *const Delver, a: rl.Vector3, b: rl.Vector3, radius: f32) bool {
+    pub fn hullTouches(self: *const Delver, a: rl.Vector3, b: rl.Vector3, radius: f32) bool {
         return foe.hullsTouch(&self.xf, &HULLS, a, b, radius);
     }
     pub fn tryHit(self: *Delver, blade: foe.Blade) void {
         if (self.state == .dead) return;
-        if (blade.active and !self.hullTouches(blade.a, blade.b, blade.r) and !self.hullTouches(blade.a0, blade.b0, blade.r)) return;
         const s = foe.reached(self, blade) orelse return;
         const heavy = foe.wounded(self, s, blade, .{ .light = 0.7, .heavy = 1.15 });
         self.dirtBurst(s.contact, foe.hitParts(if (heavy) HIT_CHIP_HEAVY else HIT_CHIP_LIGHT), 2.0, 0.13);
@@ -1204,8 +1210,17 @@ pub const Delver = struct {
         const headAt = mathx.subV(REST[HEAD], WAIST);
 
         const headPitch = -22.0 * self.posed[1] + 16.0 * self.posed[2] + 10.0 * self.posed[3];
-        const headYaw = 12.0 * self.posed[3] + 6.0 * art.glance(self.elapsed * 1.1, self.seed) * (1 - self.posed[1]);
+        const aliveK = 1 - foe.deathK(self.state == .dead, self.t, DEATH_DUR, 0.42);
+        const headYaw = 12.0 * self.posed[3] + 6.0 * art.glance(self.elapsed * 1.1, self.seed) * (1 - self.posed[1]) * aliveK;
         self.xf[HEAD] = mul(mul3(ry(headYaw), rx(headPitch), tr(headAt.x, headAt.y + 0.04 * self.posed[1], headAt.z)), self.xf[CHEST]);
+        const phase = self.elapsed * (15 + 2 * self.seed) + self.seed * 9;
+        const fold = mathx.smoothstep(0.01, 0.48, self.depth) * 0.94 + 0.06 * self.posed[2];
+        const sniff = aliveK * (1 - fold) * (0.53 + 0.47 * mathx.sinf(phase * 0.21));
+        self.xf[MUZZLE] = mathx.placeAt(REST[MUZZLE], mul(rx(-8 * sniff * mathx.sinf(phase)), ry(5 * sniff * mathx.sinf(phase * 0.45))), self.xf[HEAD]);
+        for ([_]usize{ FAN_L, FAN_R }, [_]f32{ 1, -1 }) |fan, side| {
+            const sweep = 55 * fold - 18 * self.posed[1] + sniff * 12 * mathx.sinf(phase - 0.7 + side * 0.28);
+            self.xf[fan] = mathx.placeAt(REST[fan], ry(side * sweep), self.xf[MUZZLE]);
+        }
 
         for ([_]usize{ ARML, ARMR }, [_]usize{ CLAWL, CLAWR }, [_]f32{ 1, -1 }) |ai, ci, sgn| {
             const own = if (sgn < 0) self.posed[3] else self.posed[3] * 0.45;
@@ -1246,7 +1261,7 @@ pub const Delver = struct {
             self.xf[fi] = mul3(scaleM(fs, fs, fs), ry(mathx.degrees(self.facing) + sgn * 8), tr(solved.end.x, solved.end.y, solved.end.z));
         }
         const tailA = 34.0 * self.posed[1] - 20.0 * self.posed[3];
-        self.xf[TAIL] = mul(mul3(ry(-14.0 * self.posed[3]), rx(tailA), tr(REST[TAIL].x, REST[TAIL].y, REST[TAIL].z)), root);
+        self.xf[TAIL] = mul(mul3(ry(-14.0 * self.posed[3] - 9.0 * art.glance(self.elapsed * 0.76 - 0.28, self.seed) * (1 - self.posed[1]) * aliveK), rx(tailA), tr(REST[TAIL].x, REST[TAIL].y, REST[TAIL].z)), root);
 
         const sh = self.shudder;
         const throb = 1.0 + 0.06 * sh * mathx.sinf(self.elapsed * 26.0);
@@ -1279,16 +1294,6 @@ const STROKE_KEYS = [_]anim.Key{
     .{ .t = 0.78, .v = 1, .ease = .accel },
     .{ .t = 1, .v = 1.08, .ease = .decel },
 };
-
-fn alongBone(base: rl.Matrix, local: rl.Vector3, direction: rl.Vector3, at: rl.Vector3) rl.Matrix {
-    const from = mathx.normV(mathx.subV(foe.markOn(base, local), foe.markOn(base, mathx.zero3)));
-    const turn = rl.math.quaternionToMatrix(rl.math.quaternionFromVector3ToVector3(from, mathx.normV(direction)));
-    var orient = base;
-    orient.m12 = 0;
-    orient.m13 = 0;
-    orient.m14 = 0;
-    return mul3(orient, turn, tr(at.x, at.y, at.z));
-}
 
 fn blendBone(from: rl.Matrix, to: rl.Matrix, blend: f32, at: rl.Vector3, fs: f32) rl.Matrix {
     const inv = scaleM(1 / fs, 1 / fs, 1 / fs);
@@ -1361,6 +1366,9 @@ fn buildMeshes() [N]rl.Mesh {
     var mesh: [N]rl.Mesh = undefined;
     mesh[BODY] = bodyMesh(false);
     mesh[HEAD] = headMesh();
+    mesh[MUZZLE] = muzzleMesh();
+    mesh[FAN_L] = whiskerMesh(1);
+    mesh[FAN_R] = whiskerMesh(-1);
     mesh[ARML] = armMesh(1);
     mesh[ARMR] = armMesh(-1);
     mesh[CLAWL] = clawMesh(1);
@@ -1428,24 +1436,59 @@ fn headMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(HULLS[3].center, HULLS[3].radii, 10, 18, HIDE);
-    b.addCapsule(v3(0, -0.02, 0.18), v3(0, -0.06, 0.38), 0.14, 0.09, 9, SNOUT);
-    art.mottled(&b, v3(0, -0.06, 0.41), v3(0.10, 0.075, 0.07), 8, 14, HIDE, SNOUT, 5);
+    b.addBlob(v3(0, 0.09, 0.12), v3(0.185, 0.042, 0.18), 7, 15, PLATE);
     for ([_]f32{ -1, 1 }) |side| {
-        b.addBlob(v3(side * 0.038, -0.05, 0.471), v3(0.014, 0.023, 0.009), 5, 8, HIDE);
-        for (0..5) |i| {
-            const a = @as(f32, @floatFromInt(i)) - 2;
-            const origin = v3(side * 0.070, -0.06 + a * 0.016, 0.396);
-            const mid = v3(side * 0.172, -0.052 + a * 0.042, 0.406);
-            const tip = v3(side * (0.315 - a * a * 0.019), -0.094 + a * 0.068, 0.33 + a * 0.035);
-            b.addCylinder(origin, mid, 0.009, 0.005, 6, CLAW);
-            b.addCapsule(mid, tip, 0.005, 0.002, 5, CLAW);
+        b.addBlob(v3(side * 0.151, 0.012, 0.211), v3(0.043, 0.036, 0.043), 7, 11, SOIL_DK);
+        b.addCapsule(v3(side * 0.117, 0.035, 0.251), v3(side * 0.205, 0.053, 0.124), 0.024, 0.035, 9, PLATE);
+        b.addBlob(v3(side * 0.172, 0.009, 0.235), v3(0.023, 0.021, 0.022), 6, 9, EYE);
+    }
+    return b.toMesh();
+}
+
+fn muzzleMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.skin);
+    b.addCapsule(mathx.zero3, v3(0, -0.04, 0.20), 0.14, 0.09, 13, SNOUT);
+    art.mottled(&b, v3(0, -0.04, 0.23), v3(0.10, 0.075, 0.07), 9, 15, HIDE, rgba(54, 23, 19, 255), 5);
+    for ([_]f32{ -1, 1 }) |side| {
+        b.addBlob(v3(side * 0.038, -0.03, 0.291), v3(0.017, 0.023, 0.009), 6, 9, HIDE);
+        b.addBlob(v3(side * 0.077, -0.043, 0.205), v3(0.034, 0.054, 0.039), 7, 11, SNOUT);
+    }
+    return b.toMesh();
+}
+
+fn whiskerMesh(side: f32) rl.Mesh {
+    var b = Builder.figure();
+    var rng = mathx.Rng.init(if (side > 0) 1247 else 1249);
+    for (0..5) |i| {
+        const a = @as(f32, @floatFromInt(i)) - 2;
+        const origin = v3(0, a * 0.016, 0);
+        const mid = v3(side * 0.102, 0.008 + a * 0.042, 0.010);
+        const tip = v3(side * (0.26 - a * a * 0.019) * rng.range(0.91, 1.09), -0.034 + a * 0.068, -0.066 + a * 0.035);
+        b.addCapsule(origin, mid, 0.009, 0.005, 6, CLAW);
+        b.addCapsule(mid, tip, 0.005, 0.002, 5, CLAW_LT);
+    }
+    return b.toMesh();
+}
+
+test "delver sniffs at rest and folds the whiskers against the muzzle on descent" {
+    for ([_]f32{ 0.6, 1, 1.8 }) |scale| {
+        var d = Delver.spawn(mathx.zero3, 0.72, scale, 0.35);
+        const tip = v3(0, -0.04, 0.30);
+        d.elapsed = 0.10;
+        d.pose();
+        const neutral = foe.markOn(d.xf[HEAD], mathx.addV(REST[MUZZLE], tip));
+        try std.testing.expect(mathx.lenV(mathx.subV(neutral, foe.markOn(d.xf[MUZZLE], tip))) > 0.025 * scale);
+        d.depth = 0.6;
+        d.pose();
+        for ([_]usize{ FAN_L, FAN_R }, [_]f32{ 1, -1 }) |fan, side| {
+            const hinge = foe.markOn(d.xf[MUZZLE], REST[fan]);
+            try std.testing.expect(mathx.lenV(mathx.subV(hinge, foe.markOn(d.xf[fan], mathx.zero3))) < 1e-5);
+            const end = foe.markOn(d.xf[fan], v3(side * 0.25, 0, 0));
+            const forward = mathx.normV(v3(d.xf[MUZZLE].m8, d.xf[MUZZLE].m9, d.xf[MUZZLE].m10));
+            try std.testing.expect(mathx.dotV(mathx.subV(end, hinge), forward) < -0.175 * scale);
         }
     }
-    b.addBlob(v3(0, 0.09, 0.12), v3(0.185, 0.042, 0.18), 5, 11, PLATE);
-    b.setMat(.plain);
-    b.addBlob(v3(0.16, 0.015, 0.22), v3(0.030, 0.026, 0.026), 4, 8, EYE);
-    b.addBlob(v3(-0.16, 0.015, 0.22), v3(0.030, 0.026, 0.026), 4, 8, EYE);
-    return b.toMesh();
 }
 
 fn armMesh(side: f32) rl.Mesh {
@@ -1459,13 +1502,19 @@ fn clawMesh(side: f32) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0, 0), v3(side * 0.05, -0.09, 0.40), 0.125, 0.10, 12, HIDE_LO);
-    b.addBlob(v3(side * 0.05, -0.10, 0.44), v3(0.14, 0.11, 0.13), 7, 14, HIDE_LO);
+    art.mottled(&b, v3(side * 0.05, -0.10, 0.42), v3(0.172, 0.12, 0.158), 10, 16, HIDE_LO, SNOUT, 7);
+    for (0..NAILS.len) |i| {
+        const base = nailLine(side, i)[0];
+        b.addCapsule(v3(side * 0.035, -0.007, 0.23), base, 0.038, 0.057, 9, HIDE);
+    }
     b.setMat(.plain);
     // **NONE ENDS IN A POINT** — a blunt capsule cap; what reads as sharp is the TAPER (0.062 to 0.020) and the hook.
     for (NAILS, 0..) |c, i| {
         const line = nailLine(side, i);
         b.addBlob(v3(line[0].x, line[0].y + 0.01, line[0].z - 0.02), v3(c[6] * 1.13, c[6] * 1.08, c[6] * 1.16), 7, 14, HIDE_LO);
         b.addCapsule(line[0], line[1], c[6], c[6] * 0.72, 11, CLAW);
+        const ridge = v3(0, c[6] * 0.88, 0);
+        b.addCapsule(mathx.addV(line[0], ridge), mathx.addV(line[1], mathx.scaleV(ridge, 0.76)), c[6] * 0.16, c[6] * 0.10, 7, CLAW_LT);
         b.addCapsule(line[1], line[2], c[6] * 0.72, c[7], 11, CLAW);
         b.addBlob(line[2], v3(c[7] * 1.03, c[7] * 1.03, c[7] * 1.05), 5, 9, CLAW_LT);
     }
@@ -1483,6 +1532,11 @@ fn footMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
     b.addBlob(v3(0, 0, 0.055), v3(0.13, 0.07, 0.17), 9, 16, HIDE_LO);
+    for ([_]f32{ -1, 0, 1 }) |s| {
+        const end = v3(s * 0.077, -0.031, 0.235 - 0.033 * @abs(s));
+        b.addCapsule(v3(s * 0.055, -0.012, 0.14), end, 0.044, 0.033, 8, SNOUT);
+        b.addCapsule(end, mathx.addV(end, v3(0.01 * s, -0.023, 0.05)), 0.022, 0.010, 7, CLAW);
+    }
     return b.toMesh();
 }
 fn tailMesh() rl.Mesh {

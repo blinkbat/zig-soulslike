@@ -125,7 +125,9 @@ const WINGR = 8;
 const LEG_0 = 9;
 const LEG_N = 6;
 
-const SH_HALF: f32 = 0.085 * H;
+const SH_HALF: f32 = 0.074 * H;
+const HINGE_R: f32 = 0.025 * H;
+const THORAX = v3(0.088 * H, 0.098 * H, 0.132 * H);
 const EYE_HALF: f32 = 0.062 * H;
 
 const REST = blk: {
@@ -784,7 +786,7 @@ pub const Leechfly = struct {
         const droop = -(15.0 - 11.0 * self.gorge) + self.pitch * 0.45;
         const swing = mathx.sinf((self.elapsed * 1.7 + self.seed) * std.math.tau) * 4.0;
         self.xf[ABDO] = mul(mul3(scaleM(1 + 0.28 * self.gorge, 1 + 0.22 * self.gorge, 1 + 0.05 * self.gorge), rx(droop), place(REST[ABDO])), self.xf[ROOT]);
-        self.xf[ABDO2] = mul(mul(rx(9.0 + swing), place(REST[ABDO2])), self.xf[ABDO]);
+        self.xf[ABDO2] = mul(mul3(rx(9.0 + swing - 0.18 * self.pitch), ry(1.5 * swing * (1 - self.gorge)), place(REST[ABDO2])), self.xf[ABDO]);
 
         const headPitch = 8.0 - 16.0 * self.lunge - 18 * self.recoil;
         self.xf[HEAD] = mul(mul(rx(headPitch), place(REST[HEAD])), self.xf[ROOT]);
@@ -800,17 +802,19 @@ pub const Leechfly = struct {
         const amp = WING_SWEEP * power;
         for ([_]usize{ WINGL, WINGR }, [_]f32{ 1, -1 }) |b, side| {
             const flap = beat * amp * side * (0.97 + side * 0.03 * mathx.sinf(self.elapsed * 5.3));
-            const twist = (feather * 34.0 * power + 75 * @max(self.recoil, 1 - clearance)) * side;
-            self.xf[b] = mul(mul3(ry(twist), rz(flap), place(REST[b])), self.xf[ROOT]);
+            const fold = mathx.clampF(@max(self.recoil, 1 - clearance), 0, 1);
+            const twist = feather * 37 * power * (1 - fold);
+            const sweep = (9 + 66 * fold + 7 * self.lunge) * side;
+            self.xf[b] = mul(mul3(mul(rx(twist), rz(flap)), ry(sweep), place(REST[b])), self.xf[ROOT]);
         }
 
         for (0..LEG_N) |i| {
             const pair = legPair(i);
             const side = legSide(i);
-            const ph = self.wingPhase * std.math.tau + @as(f32, @floatFromInt(pair)) * 1.9 + self.seed * 3.0;
-            const kick = mathx.sinf(ph) * 7.0;
-            const reach = 34.0 - 30.0 * @as(f32, @floatFromInt(pair));
-            const splay = (14.0 + 8.0 * @as(f32, @floatFromInt(pair))) * side;
+            const row: f32 = @floatFromInt(pair);
+            const kick = 5 * mathx.sinf(self.elapsed * 9 - row * 1.1 + self.seed * 3 + side * 0.4);
+            const reach = -23 + 26 * row - (37 - 18 * row) * self.lunge;
+            const splay = (6 + 5 * row - 12 * self.lunge) * side;
             self.xf[LEG_0 + i] = mul(mul3(rz(splay), rx(reach + kick + 42 * self.recoil), place(REST[LEG_0 + i])), self.xf[ROOT]);
         }
     }
@@ -842,7 +846,12 @@ fn buildMeshes() [N]rl.Mesh {
 fn thoraxMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0x1EEC4);
-    b.addBlob(v3(0, 0, 0), v3(0.088 * H, 0.098 * H, 0.132 * H), 9, 14, CHITIN);
+    b.addBlob(mathx.zero3, THORAX, 9, 14, CHITIN);
+    for ([_]usize{ WINGL, WINGR }) |bone| {
+        const hinge = REST[bone];
+        b.addBlob(hinge, v3(HINGE_R, HINGE_R, HINGE_R), 6, 10, CHITIN_LT);
+        b.addCapsule(hinge, v3(hinge.x * 0.71, 0.048 * H, -0.083 * H), HINGE_R * 0.86, HINGE_R * 0.58, 8, CHITIN_DK);
+    }
     b.addBlob(v3(0, 0.058 * H, -0.010 * H), v3(0.066 * H, 0.052 * H, 0.086 * H), 7, 12, CHITIN_LT);
     b.addBlob(v3(0, 0.004 * H, 0.104 * H), v3(0.062 * H, 0.062 * H, 0.040 * H), 6, 12, CHITIN_DK);
     b.addBlob(v3(0, -0.014 * H, -0.126 * H), v3(0.050 * H, 0.048 * H, 0.036 * H), 6, 12, CHITIN_DK);
@@ -875,13 +884,13 @@ fn abdomenMesh(seg: usize) rl.Mesh {
         const w = rng.range(0.9, 1.08);
         b.addBlob(
             v3(0, -0.010 * H * t, -len * H * 2.0 * t),
-            v3(0.046 * H * fat * (1.0 - 0.26 * t) * w, 0.043 * H * fat * (1.0 - 0.26 * t), 0.008 * H),
+            v3(0.054 * H * fat * (1.0 - 0.31 * t) * w, 0.055 * H * fat * (1.0 - 0.31 * t), 0.023 * H),
             5,
             11,
             SAC_DK,
         );
     }
-    if (seg == 0) b.addBlob(v3(0, -0.005 * H, -0.095 * H), v3(0.043 * H, 0.039 * H, 0.062 * H), 6, 12, SAC_FULL);
+    if (seg == 0) b.addBlob(v3(0, -0.005 * H, -0.095 * H), v3(0.046 * H, 0.052 * H, 0.121 * H), 10, 17, SAC_FULL);
     if (seg == 1) b.addBlob(v3(0, -0.012 * H, -len * H * 2.04), v3(0.022 * H, 0.021 * H, 0.020 * H), 5, 10, SAC_DK);
     return b.toMesh();
 }
@@ -922,7 +931,16 @@ fn probMesh() rl.Mesh {
 fn eyeMesh(side: f32) rl.Mesh {
     var b = Builder.figure();
     art.mottled(&b, v3(0, 0, 0), v3(EYE_R * H, EYE_R * H * 1.18, EYE_R * H * 1.06), 10, 16, rgba(14, 3, 8, 255), rgba(92, 15, 10, 255), 13);
-    b.addBlob(v3(side * 0.016 * H, 0.020 * H, 0.028 * H), v3(0.008 * H, 0.008 * H, 0.007 * H), 4, 8, rgba(104, 30, 26, 210));
+    for (0..4) |row| {
+        const elevation = -0.38 + 0.30 * @as(f32, @floatFromInt(row));
+        for (0..5) |col| {
+            const a = 0.16 + 0.31 * @as(f32, @floatFromInt(col)) + (if (row % 2 == 0) @as(f32, 0.13) else 0);
+            const r = EYE_R * H * 0.93;
+            const point = v3(side * r * @sin(a) * @cos(elevation), 1.18 * r * @sin(elevation), 1.06 * r * @cos(a) * @cos(elevation));
+            const size = EYE_R * H * 0.15;
+            b.addBlob(point, v3(size, size, size), 4, 6, if (row == 3 and col == 1) EYE_LIT else rgba(103, 16, 12, 255));
+        }
+    }
     return b.toMesh();
 }
 
@@ -972,12 +990,14 @@ fn legMesh(i: usize) rl.Mesh {
     const side = legSide(i);
     const pair = legPair(i);
     const len = (0.150 + 0.026 * @as(f32, @floatFromInt(pair))) * H * rng.range(0.94, 1.06);
-    const knee = v3(side * len * 0.62, -len * 0.44, -len * 0.16 * rng.range(0.7, 1.3));
-    const foot = v3(side * len * 0.74, -len * 1.06, -len * 0.52 * rng.range(0.8, 1.2));
+    const knee = v3(side * len * 0.62, -len * 0.44, len * (0.28 - 0.33 * @as(f32, @floatFromInt(pair))));
+    const foot = v3(side * len * 0.74, -len * 1.06, knee.z - len * rng.range(0.17, 0.26));
+    const hook = mathx.addV(foot, v3(-side * len * 0.12, -len * 0.16, len * 0.17));
     b.addCapsule(v3(0, 0, 0), knee, 0.0105 * H, 0.0075 * H, 6, LEG);
     b.addCapsule(knee, foot, 0.0075 * H, 0.0035 * H, 6, LEG);
     b.addBlob(knee, v3(0.011 * H, 0.011 * H, 0.011 * H), 4, 8, CHITIN_DK);
     b.addBlob(foot, v3(0.006 * H, 0.006 * H, 0.006 * H), 4, 7, CHITIN_DK);
+    b.addCapsule(foot, hook, 0.005 * H, 0.0025 * H, 6, BEAK_TIP);
     return b.toMesh();
 }
 
@@ -1219,7 +1239,7 @@ test "a turned leechfly drinks from the body it stabbed" {
     const f = &swarm.flies[0];
     f.* = Leechfly.spawn(mathx.zero3, 0, 1, 0.3);
     f.debugFeedFrom(0);
-    f.threat = .{ .on = .foe, .hasFoe = true, .atFoe = v3(0, 0, 0.70) };
+    f.threat = .{ .on = .foe, .pick = .{ .group = 0, .idx = 0 }, .atFoe = v3(0, 0, 0.70) };
     var victim = combat.Vitals.initFoe(100, 100, 100);
     f.feedTarget = &victim;
     var heroDrain: f32 = 0;
@@ -1261,6 +1281,27 @@ test "leechfly drink stops healing as soon as the beak loses contact" {
         try std.testing.expectApproxEqAbs(hp, f.vit.hp, 1e-5);
         try std.testing.expectApproxEqAbs(full, f.gorge, 1e-5);
         try std.testing.expect(f.state == .recover);
+    }
+}
+
+test "the wing roots stay inside the hinges and both trailing edges pitch together" {
+    var f = Leechfly.spawn(mathx.zero3, 0, 1, 0.3);
+    f.wing = 1;
+    f.pitch = 0;
+    f.bank = 0;
+    for ([_]usize{ WINGL, WINGR }, [_]f32{ 1, -1 }) |bone, side| {
+        const p = REST[bone];
+        const q = v3(p.x / THORAX.x, p.y / THORAX.y, p.z / THORAX.z);
+        try std.testing.expect(mathx.lenV(p) * (1 - 1 / mathx.lenV(q)) < HINGE_R * 0.75);
+        for (0..32) |i| {
+            f.wingPhase = @as(f32, @floatFromInt(i)) / 32;
+            f.pose();
+            const lead = foe.markOn(f.xf[bone], wingPoint(side, 0.5, 0));
+            const trail = foe.markOn(f.xf[bone], wingPoint(side, 0.5, 1));
+            if (i == 0) try std.testing.expect(trail.y > lead.y + 0.06);
+            if (i == 16) try std.testing.expect(trail.y < lead.y - 0.06);
+            try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(f.xf[ROOT], p), foe.markOn(f.xf[bone], mathx.zero3))) < 0.0001);
+        }
     }
 }
 

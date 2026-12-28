@@ -205,6 +205,7 @@ comptime {
 const SHOVE_DECAY = 7.0;
 
 const ARROW_SPEED = 15.0;
+pub const HERO_CENTER_Y: f32 = 1.0;
 const ARROW_HOMING = 0.85;
 const ARROW_HOME_FADE = 0.45;
 const ARROW_GRAV: f32 = 3.0;
@@ -331,6 +332,8 @@ const EMBER_LIFE: f32 = 6.0;
 pub const EMBER_LIFE_S: f32 = EMBER_LIFE;
 
 pub const Arrow = struct {
+    target: foe.ShotTarget = .hero,
+    lostTarget: bool = false,
     pos: rl.Vector3 = mathx.zero3,
     vel: rl.Vector3 = mathx.zero3,
     live: bool = false,
@@ -722,6 +725,10 @@ pub const Archer = struct {
     }
 
     pub fn update(self: *Archer, dt: f32, hero: rl.Vector3, bounds: f32, blade: foe.Blade) bool {
+        return self.updateAimed(dt, hero, mathx.addV(hero, v3(0, HERO_CENTER_Y, 0)), bounds, blade);
+    }
+
+    pub fn updateAimed(self: *Archer, dt: f32, hero: rl.Vector3, aim: rl.Vector3, bounds: f32, blade: foe.Blade) bool {
         if (self.gone) {
             foe.tickParticles(&self.parts, dt, self.pos.y);
             return false;
@@ -736,7 +743,7 @@ pub const Archer = struct {
         const grip = foe.gripAndReact(self, dt, enterDeath);
         defer if (!self.airborne()) grip.hold(&self.pos);
         self.elapsed += dt;
-        self.aimAt = hero;
+        self.aimAt = aim;
         self.vit.tick(dt);
         self.reloadCd = mathx.maxF(0, self.reloadCd - dt);
         self.backstepCd = mathx.maxF(0, self.backstepCd - dt);
@@ -1108,10 +1115,12 @@ pub const Archer = struct {
             .lift = sink + self.hop,
         }, facingDeg, self.pos);
 
-        if (!dead) {
+        if (dead) {
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink + self.hop, self.facing, dk);
+        } else {
             heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         }
-        self.poseUpper(&wx, dk, stunAmt, dead, prot);
+        self.poseUpper(&wx, dk, stunAmt, prot);
         self.poseAim(&wx, fs);
         heromod.deflectUpper(&wx, self.deflect.spring.v, self.facing, true);
         self.xf = wx;
@@ -1130,7 +1139,7 @@ pub const Archer = struct {
     }
 
     fn poseAim(self: *const Archer, wx: *[N]rl.Matrix, fs: f32) void {
-        const k = mathx.smoothstep(0.15, 0.92, self.armT);
+        const k = mathx.smoothstep(0.15, 0.74, self.armT);
         if (k <= 0) return;
         const body = mul3(scaleM(fs, fs, fs), ry(mathx.degrees(self.facing)), heromod.rootAt(self.pos));
         const anchor = foe.markOn(body, v3(-0.05 * H, 0.85 * H + self.hop / fs, 0.06 * H));
@@ -1153,7 +1162,19 @@ pub const Archer = struct {
     }
 
     fn poseString(self: *Archer) void {
-        const p = poseBow(self.xf[BOW], self.xf[WRL], self.drawAmt);
+        const rebound = if (self.state == .loose and self.looseFired) anim.keyAt(&.{
+            .{ .t = 0.32, .v = 0 },
+            .{ .t = 0.46, .v = -0.22 },
+            .{ .t = 0.64, .v = 0.10 },
+            .{ .t = 0.83, .v = -0.04 },
+            .{ .t = 1, .v = 0 },
+        }, self.t / LOOSE_DUR) else 0;
+        const flex = self.drawAmt + rebound;
+        const gy = BOW_FY + 0.01 * H;
+        const bend = mul3(tr(0, -gy, -BOW_FZ), scaleM(1, 1 - 0.057 * flex, 1 + 0.49 * flex), tr(0, gy, BOW_FZ));
+        self.xf[BOW] = mul(bend, self.xf[BOW]);
+        const caught = if (self.state == .draw) mathx.smoothstep(0.54, 0.74, self.armT) else self.drawAmt;
+        const p = poseBow(self.xf[BOW], self.xf[WRL], caught);
         self.stringXf = p.string;
         self.nockXf = p.nock;
         self.lastNock = p.at;
@@ -1171,7 +1192,7 @@ pub const Archer = struct {
         return foe.stunShape(self, foe.boneRecoil);
     }
 
-    fn poseUpper(self: *Archer, wx: *[N]rl.Matrix, dk: f32, stun: f32, dead: bool, prot: f32) void {
+    fn poseUpper(self: *Archer, wx: *[N]rl.Matrix, dk: f32, stun: f32, prot: f32) void {
         const rest = self.rest;
         const at = self.armT;
         const dr = self.drawAmt;
@@ -1193,18 +1214,10 @@ pub const Archer = struct {
         setLocal(wx, NECK, rest, rx(3.0 + 12.0 * dk - 8.0 * stun));
         setLocal(wx, SKULL, rest, mul3(
             rx(6.0 + 4.0 * pull + 20.0 * dk - 30.0 * stun),
-            ry(self.headScan + 8.0 * pull),
+            ry(self.headScan + 8.0 * pull - 4.0 * swyLag * (1 - pull)),
             rz(wonk + 4.5 * idleAmt * (1 - pull) * art.glance(self.elapsed * 0.68, self.seed) + 9.0 * dr + 14.0 * dk - 1.4 * swyLag - 1.2 * heromod.armSwing(self.phase - 0.08) * gait),
         ));
 
-        if (dead) {
-            setLocal(wx, HIPL, rest, mul(rx(-60.0 * dk), rz(-3.0)));
-            setLocal(wx, KNEEL, rest, rx(8.0 + 100.0 * dk));
-            setLocal(wx, ANKL, rest, ry(7.0));
-            setLocal(wx, HIPR, rest, mul(rx(-52.0 * dk), rz(3.0)));
-            setLocal(wx, KNEER, rest, rx(8.0 + 92.0 * dk));
-            setLocal(wx, ANKR, rest, ry(-7.0));
-        }
         if (self.state == .backstep) {
             const u = leapU(self.t);
             const w = mathx.sinf(mathx.clampF(u, 0, 1) * std.math.pi);
@@ -1421,7 +1434,25 @@ fn ribcageMesh(quiver: bool) rl.Mesh {
     b.addCylinder(qBase, qMouth, 0.026 * H, 0.033 * H, 7, QUIVER_HIDE);
     b.addCylinder(mathx.lerpV(qBase, qMouth, 0.94), qMouth, 0.036 * H, 0.035 * H, 7, QUIVER_LT);
     b.addCylinder(mathx.lerpV(qBase, qMouth, 0.30), mathx.lerpV(qBase, qMouth, 0.44), 0.0345 * H, 0.0345 * H, 7, QUIVER_LT);
-    b.addBox(v3(0.0, 0.02 * H, 0.088 * H), v3(0.075 * H, 0.085 * H, 0.0), v3(-0.012 * H, 0.010 * H, 0.0), v3(0, 0, 0.007 * H), QUIVER_HIDE);
+    const strap = [_]rl.Vector3{
+        qBase, v3(-0.084 * H, -0.083 * H, -0.058 * H), v3(-0.101 * H, -0.069 * H, 0.012 * H),
+        v3(-0.065 * H, -0.035 * H, 0.078 * H), v3(0, 0.026 * H, 0.108 * H),
+        v3(0.065 * H, 0.090 * H, 0.082 * H), v3(0.084 * H, 0.125 * H, 0.027 * H),
+        v3(0.094 * H, 0.12 * H, -0.062 * H), qMouth,
+    };
+    for (strap[0 .. strap.len - 1], strap[1..], 0..) |a, e, i| {
+        const half = scaleV(mathx.subV(e, a), 0.55);
+        const width = scaleV(mathx.normV(mathx.crossV(half, mathx.crossV(v3(-1, 1, 0), half))), 0.015 * H);
+        const depth = scaleV(mathx.normV(mathx.crossV(half, width)), 0.005 * H);
+        const mid = mathx.lerpV(a, e, 0.5);
+        b.addBox(mid, half, width, depth, QUIVER_HIDE);
+        if (i == 4) {
+            b.setMat(.steel);
+            b.addBox(mid, scaleV(half, 0.29), scaleV(width, 1.30), scaleV(depth, 1.6), rgba(141, 93, 41, 255));
+            b.setMat(.leather);
+            b.addBox(mid, scaleV(half, 0.17), width, scaleV(depth, 1.71), QUIVER_LT);
+        }
+    }
     b.setMat(.wood);
     var qi: i32 = 0;
     while (qi < 3) : (qi += 1) {
@@ -1459,7 +1490,7 @@ fn skullMesh(quiver: bool) rl.Mesh {
         art.ruff(&b, v3(0, 0.086 * H, -0.046 * H), 0.053 * H, 0.038 * H, dye, rgba(38, 65, 61, 255), .{ .count = 13, .seed = 192, .reach = 0.043 * H, .fall = 0.13 * H, .width = 0.029 * H, .sweep = 0.6 });
         b.setMat(.plain);
     }
-    b.addBlob(v3(0, 0.058 * H, -0.004 * H), v3(0.072 * H, 0.062 * H, 0.071 * H), 9, 14, BONE);
+    art.mottled(&b, v3(0, 0.058 * H, -0.004 * H), v3(0.072 * H, 0.062 * H, 0.071 * H), 11, 18, BONE_DK, BONE_LT, 10);
     b.addBlob(v3(0, 0.042 * H, -0.034 * H), v3(0.062 * H, 0.050 * H, 0.052 * H), 7, 12, BONE);
     b.addBlob(v3(0.020 * H, 0.102 * H, 0.008 * H), v3(0.010 * H, 0.019 * H, 0.055 * H), 5, 9, STAIN);
     for ([_]f32{ -1, 1 }) |side| {
@@ -1473,6 +1504,10 @@ fn skullMesh(quiver: bool) rl.Mesh {
     b.addBlob(v3(0, 0.008 * H, 0.048 * H), v3(0.044 * H, 0.017 * H, 0.034 * H), 7, 12, BONE);
     b.addBlob(v3(0, -0.020 * H, 0.044 * H), v3(0.037 * H, 0.015 * H, 0.029 * H), 6, 11, SOCKET);
     b.addBlob(v3(0, -0.038 * H, 0.043 * H), v3(0.041 * H, 0.012 * H, 0.031 * H), 7, 12, BONE_DK);
+    for ([_]f32{ -1, 1 }) |side| {
+        b.addCapsule(v3(side * 0.049 * H, 0.026 * H, 0.015 * H), v3(side * 0.034 * H, -0.036 * H, 0.042 * H), 0.009 * H, 0.010 * H, 8, STAIN);
+        b.addCapsule(v3(side * 0.057 * H, 0.028 * H, 0.045 * H), v3(side * 0.026 * H, 0.016 * H, 0.071 * H), 0.011 * H, 0.008 * H, 8, BONE_LT);
+    }
     var trng = mathx.Rng.init(4801);
     var i: i32 = -3;
     while (i <= 3) : (i += 1) {
@@ -1509,12 +1544,17 @@ pub fn footMesh(side: f32, seed: u64) rl.Mesh {
     b.setMat(.plain);
     var rng = mathx.Rng.init(seed);
     const ay = 0.039 * H;
-    b.addCube(v3(0, -ay + 0.018 * H, 0.045 * H), v3(0.046 * H, 0.026 * H, 0.115 * H), BONE_DK);
-    for ([_]f32{ -1, 0, 1 }) |t| {
-        const tl = rng.range(0.125, 0.155);
-        b.addCylinder(v3(t * 0.017 * H * side, -ay + 0.014 * H, 0.09 * H), v3(t * 0.027 * H * side, -ay + 0.010 * H, tl * H), 0.0075 * H, 0.0045 * H, 4, BONE);
+    b.addBlob(v3(0, -ay + 0.020 * H, -0.013 * H), v3(0.024 * H, 0.015 * H, 0.027 * H), 7, 11, STAIN);
+    b.addCapsule(v3(0, 0, 0), v3(0, -0.010 * H, 0.036 * H), 0.020 * H, 0.015 * H, 9, BONE_DK);
+    for (0..5) |i| {
+        const lane = @as(f32, @floatFromInt(i)) - 2;
+        const x = lane * side * H;
+        const r = (0.0072 - 0.0008 * lane) * H;
+        const joint = v3(x * 0.016, -ay + r + 0.005 * H, (0.104 - 0.004 * lane) * H);
+        const tip = v3(x * 0.018, joint.y, (rng.range(0.134, 0.141) - 0.006 * lane) * H);
+        b.addCapsule(v3(x * 0.008, -0.010 * H, 0.024 * H), joint, r * 0.86, r, 7, BONE_DK);
+        b.addCapsule(joint, tip, r * 0.81, r * 0.68, 7, BONE);
     }
-    b.addCube(v3(0, -ay + 0.028 * H, -0.02 * H), v3(0.034 * H, 0.038 * H, 0.038 * H), STAIN);
     return b.toMesh();
 }
 
@@ -2078,6 +2118,25 @@ test "AND NOTHING ELSE IN THE POOL GAINED A BOUNCE — a shaft still plants wher
     try std.testing.expectEqual(@as(u8, 0), a.bounces);
 }
 
+test "archer draws the string with the fingers, flexes the limbs and rebounds after release" {
+    var a = Archer.spawn(mathx.zero3, 0, 1, 0.37);
+    a.reloadCd = 0;
+    var drawn: f32 = 2;
+    var rebound: f32 = 0;
+    var contact: usize = 0;
+    for (0..240) |_| {
+        _ = a.update(1.0 / 120.0, v3(0, 0, 12), 200, .{});
+        const tips = a.bowEdge();
+        const span = mathx.lenV(mathx.subV(tips[0], tips[1])) / ((TIP_UP + TIP_DN) * a.scale);
+        if (a.nockVis) {
+            try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(a.xf[WRL], FIST_L), a.nockWorld())) < 0.001);
+            drawn = @min(drawn, span);
+            contact += 1;
+        } else if (a.looseFired) rebound = @max(rebound, span);
+    }
+    try std.testing.expect(contact > 20 and drawn < 0.95 and rebound > 1.005);
+}
+
 test "archer release keeps its arrow until the projectile takes over" {
     for ([_]f32{ 30, 60, 144 }) |hz| {
         var a = Archer.spawn(mathx.zero3, 0, 1, 0.37);
@@ -2090,7 +2149,7 @@ test "archer release keeps its arrow until the projectile takes over" {
             if (a.update(1 / hz, target, 200, .{})) {
                 try std.testing.expect(visible);
                 try std.testing.expect(!a.nockVis);
-                const arrow = launchArrow(a.nockWorld(), target);
+                const arrow = launchArrow(a.nockWorld(), mathx.addV(target, v3(0, HERO_CENTER_Y, 0)));
                 const axis = mathx.normV(mathx.subV(foe.markOn(a.nockXf, v3(0, 0, 1)), a.nockWorld()));
                 try std.testing.expect(mathx.dotV(axis, mathx.normV(arrow.vel)) > 0.999);
                 fired = true;

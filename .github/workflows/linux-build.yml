@@ -46,7 +46,7 @@ jobs:
         run: |
           mkdir -p dist/zig-soulslike
           cp zig-out/bin/zig-soulslike dist/zig-soulslike/
-          cp -r assets worlds dist/zig-soulslike/
+          cp -r assets worlds tuning.cfg dist/zig-soulslike/
           cd dist && tar -czf zig-soulslike-linux.tar.gz zig-soulslike
 
       - uses: actions/upload-artifact@v4

@@ -1491,18 +1491,20 @@ pub fn stepTurnMid() f32 {
 
 pub const Model = struct {
     bone: [N]rl.Mesh,
+    pauldrons: [2]rl.Mesh,
     shield: rl.Mesh,
     mat: rl.Material,
 
     pub fn init(shader: rl.Shader) Model {
         const mat = gfx.material(shader, "knight");
-        return .{ .bone = buildMeshes(), .shield = shieldMesh(), .mat = mat };
+        return .{ .bone = buildMeshes(), .pauldrons = .{ pauldronMesh(1), pauldronMesh(-1) }, .shield = shieldMesh(), .mat = mat };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
     }
     pub fn draw(self: *const Model, k: *const Knight) void {
         for (0..N) |i| rl.drawMesh(self.bone[i], self.mat, k.xf[i]);
+        for (self.pauldrons, k.pauldronXf) |mesh, xf| rl.drawMesh(mesh, self.mat, xf);
         rl.drawMesh(self.shield, self.mat, k.shXf);
     }
 };
@@ -1628,6 +1630,7 @@ pub const Knight = struct {
     xf: [N]rl.Matrix = undefined,
     rest: [N]rl.Vector3 = undefined,
     bodyXf: rl.Matrix = undefined,
+    pauldronXf: [2]rl.Matrix = undefined,
     shXf: rl.Matrix = undefined,
     shieldFix: rl.Matrix = undefined,
     shieldGrip: rl.Vector3 = mathx.zero3,
@@ -3280,23 +3283,33 @@ pub const Knight = struct {
             heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, 0, solePatches);
         }
         self.poseUpper(&wx, stun, dead, prot, bodyPitch);
-        if (!dead and !self.floored()) {
+        if (dead or !self.floored()) {
             const forward = self.fdir();
             for ([_][3]usize{ .{ HIPL, KNEEL, ANKL }, .{ HIPR, KNEER, ANKR } }, solePatches) |leg, sole| {
                 const foot = wx[leg[2]];
                 var ankle = v3(foot.m12, foot.m13, foot.m14);
-                if (m < 0.02 and self.air <= 0) {
-                    const local = v3(self.rest[leg[0]].x * fs, (sole.drop + 0.002) * fs, 0);
-                    ankle = mathx.addV(self.pos, rl.math.vector3Transform(local, ry(facingDeg)));
-                    heromod.legTo(&wx, self.rest, leg[0], leg[1], leg[2], ankle, forward, v3(0, -1, 0), forward);
+                const brace = mathx.smoothstep(0.02, 0.27, self.legBrace) * (1 - mathx.smoothstep(0, 0.38, m));
+                if (!dead and m < 0.38 and self.air <= 0) {
+                    const side: f32 = if (leg[0] == HIPL) 1 else -1;
+                    const shift = side * brace * H;
+                    const local = v3((self.rest[leg[0]].x + 0.026 * shift) * fs, (sole.drop + 0.002) * fs, 0.066 * shift * fs);
+                    const plantAt = mathx.addV(self.pos, rl.math.vector3Transform(local, ry(facingDeg)));
+                    const gait = mathx.smoothstep(0.02, 0.38, m);
+                    ankle = mathx.lerpV(plantAt, ankle, gait);
+                    const toe = mathx.headingDir(self.facing + side * 0.24 * brace);
+                    const footDown = mathx.lerpV(v3(0, -1, 0), mathx.normV(v3(-foot.m4, -foot.m5, -foot.m6)), gait);
+                    const heading = mathx.lerpV(toe, mathx.normV(v3(foot.m8, foot.m9, foot.m10)), gait);
+                    heromod.legTo(&wx, self.rest, leg[0], leg[1], leg[2], ankle, toe, footDown, heading);
                 } else {
-                    var bottom: f32 = 1e9;
-                    for ([_]f32{ -sole.halfW, sole.halfW }) |x| {
-                        for ([_]f32{ -sole.heel, sole.toe }) |z| bottom = @min(bottom, rl.math.vector3Transform(v3(x, -sole.drop, z), foot).y);
-                    }
-                    if (bottom < self.pos.y) {
-                        ankle.y += self.pos.y - bottom + 0.002 * fs;
-                        heromod.legTo(&wx, self.rest, leg[0], leg[1], leg[2], ankle, forward,
+                    const floor = self.pos.y + sink;
+                    var patch = sole;
+                    if (dead) patch.toe = 0.231 * H;
+                    const bottom = heromod.soleDepth(&wx, &.{patch});
+                    if (bottom < floor) {
+                        ankle.y += floor - bottom + 0.002 * fs;
+                        const thigh = wx[leg[0]];
+                        const hint = if (dead) v3(thigh.m8, thigh.m9, thigh.m10) else forward;
+                        heromod.legTo(&wx, self.rest, leg[0], leg[1], leg[2], ankle, hint,
                             mathx.normV(v3(-foot.m4, -foot.m5, -foot.m6)), mathx.normV(v3(foot.m8, foot.m9, foot.m10)));
                     }
                 }
@@ -3312,6 +3325,14 @@ pub const Knight = struct {
         heromod.deflectUpper(&wx, self.deflect.spring.v, self.facing, false);
         self.xf = wx;
         self.shXf = shieldXf(self, self.poseDt);
+        if (dead) {
+            self.shXf = foe.restOnFloor(self.shXf, mathx.zero3, SH_LOW, self.pos.y + sink + 0.018 * H * fs);
+        } else {
+            self.seatRim(fs);
+        }
+        for ([_]usize{ SHL, SHR }, [_]f32{ 1, -1 }, 0..) |arm, side, i| {
+            self.pauldronXf[i] = pauldronPose(self.xf[CHEST], self.xf[arm], side);
+        }
         const seg = self.weaponSeg();
         self.wpnWas = self.wpnIs orelse seg;
         self.wpnIs = seg;
@@ -3330,6 +3351,29 @@ pub const Knight = struct {
         self.panelIs = panel;
     }
 
+    fn seatRim(self: *Knight, fs: f32) void {
+        const m = &self.shXf;
+        const upright = mathx.smoothstep(0.45, 0.85, m.m5 / fs);
+        const lift = (self.pos.y - shieldBottom(m.*, fs)) * upright;
+        if (lift <= 0) return;
+        const hand = self.xf[WRL];
+        const strap = mathx.lenV(self.shieldGrip) * fs;
+        if (strap <= 1e-5) return;
+        const dx = m.m12 - hand.m12;
+        const dz = m.m14 - hand.m14;
+        const slack = @sqrt(@max(0, strap * strap - dx * dx - dz * dz));
+        const rise = m.m13 + lift - hand.m13 - slack;
+        if (rise > 0) {
+            const target = v3(hand.m12, hand.m13 + rise, hand.m14);
+            const elbow = mathx.subV(foe.markOn(self.xf[ELL], mathx.zero3), foe.markOn(self.xf[SHL], mathx.zero3));
+            heromod.armTo(&self.xf, self.rest, SHL, ELL, WRL, target, elbow, v3(-hand.m4, -hand.m5, -hand.m6), v3(hand.m8, hand.m9, hand.m10));
+        }
+        const wrist = self.xf[WRL];
+        const span = mathx.lenXZ(v3(m.m12 - wrist.m12, 0, m.m14 - wrist.m14));
+        const limit = @sqrt(@max(0, strap * strap - span * span));
+        m.m13 = @min(m.m13 + lift, wrist.m13 + limit);
+    }
+
     fn poseUpper(self: *Knight, wx: *[N]rl.Matrix, stun: f32, dead: bool, prot: f32, bodyPitch: f32) void {
         const rest = self.rest;
         const wonk = (self.seed - 0.5) * 5.0;
@@ -3342,7 +3386,7 @@ pub const Knight = struct {
         setLocal(wx, NECK, rest, rx(self.headPitch * 0.4 - 8.0 * stun + 10.0 * dk));
         setLocal(wx, SKULL, rest, mul3(
             rx(self.headPitch * 0.6 - 28.0 * stun + 18.0 * dk),
-            ry(self.headYaw - self.twist * 0.3),
+            ry(self.headYaw - self.twist * 0.3 - 0.44 * prot * self.moving),
             rz(wonk + 2.6 * art.glance(self.elapsed * 0.45, self.seed) * (1 - dk) + 10.0 * dk - 1.3 * mathx.sinf(std.math.tau * self.phase - 0.5) * self.moving),
         ));
 
@@ -3374,11 +3418,12 @@ pub const Knight = struct {
         setLocal(wx, WPN, rest, wpnFit(self.wpnTilt));
 
         const open = self.swipeOpen();
+        const openYaw = if (self.blow == .swat and !self.swatShield) SWIPE_YAW + 20 else SWIPE_YAW;
         const across = self.shoveAcross();
         setLocal(wx, SHL, rest, mul3(
             rx(-(self.offSh - SWIPE_SH * open) + armStun - 16.0 * dk),
             rz(-(self.offAbd + SWIPE_ABD * open) - wonk * 0.4),
-            ry(self.armSweep * 0.30 + SWIPE_YAW * open + SHOVE_YAW * across * self.shoveDir()),
+            ry(self.armSweep * 0.30 + openYaw * open + SHOVE_YAW * across * self.shoveDir()),
         ));
         setLocal(wx, ELL, rest, rx(self.offEl));
         setLocal(wx, WRL, rest, rz(5.0));
@@ -3777,16 +3822,16 @@ fn pelvisMesh() rl.Mesh {
     var i: usize = 0;
     while (i < 7) : (i += 1) {
         const a = (@as(f32, @floatFromInt(i)) + 0.5) / 7.0 * std.math.tau;
-        const rr = 0.136 * H;
         const torn = i == 4;
         const len = if (torn) 0.038 * H else rng.range(0.062, 0.148) * H;
         const outw = v3(mathx.cosf(a), 0, mathx.sinf(a));
         const tang = v3(-mathx.sinf(a), 0, mathx.cosf(a));
-        const cant = rng.range(-0.020, 0.026) * H;
+        const cant = rng.range(-0.024, 0.012) * H;
+        const rr = 0.133 * H - cant;
         b.addBox(
-            v3(outw.x * rr, -0.078 * H - len * 0.5, outw.z * rr),
+            v3(outw.x * rr, -0.059 * H - len * 0.5, outw.z * rr),
             mathx.scaleV(tang, rng.range(0.046, 0.064) * H),
-            v3(outw.x * (0.014 * H + cant), len * 0.5, outw.z * (0.014 * H + cant)),
+            v3(outw.x * cant, len * 0.5, outw.z * cant),
             mathx.scaleV(outw, 0.009 * H),
             switch (i % 3) {
                 0 => IRON,
@@ -3825,6 +3870,57 @@ const CUIRASS_C = v3(0, 0.016 * H, -0.006 * H);
 const CUIRASS_SIZE = v3(0.318 * H, 0.176 * H, 0.208 * H);
 pub const CHEST_FRONT_Z = CUIRASS_C.z + CUIRASS_SIZE.z * 0.5;
 
+fn pauldronPose(chest: rl.Matrix, arm: rl.Matrix, side: f32) rl.Matrix {
+    const up = mathx.normV(v3(chest.m4, chest.m5, chest.m6));
+    const forward = mathx.normV(v3(chest.m8, chest.m9, chest.m10));
+    const down = mathx.normV(v3(-arm.m4, -arm.m5, -arm.m6));
+    const raise = mathx.smoothstep(-0.96, 0.78, mathx.dotV(down, up));
+    const pitch = -24 * mathx.dotV(down, forward);
+    var xf = mul3(rx(pitch), rz(side * 32 * raise), chest);
+    xf.m12 = arm.m12;
+    xf.m13 = arm.m13;
+    xf.m14 = arm.m14;
+    return xf;
+}
+
+fn pauldronMesh(side: f32) rl.Mesh {
+    var b = Builder.figure();
+    const sword = side < 0;
+    var rng = mathx.Rng.init(if (sword) 4253 else 4254);
+    const size = H * (if (sword) @as(f32, 1.22) else 0.92);
+    const radius = v3(0.116 * size, 0.091 * size, 0.148 * size);
+    b.setMat(PLATE);
+    b.addBlob(mathx.zero3, radius, 10, 19, IRON);
+    b.addDome(v3(0, 0.041 * size, 0), v3(side * 0.24, 1, 0), 0.087 * size, 16, IRON_MD);
+    b.addBlob(v3(0, -0.059 * size, 0), v3(0.110 * size, 0.046 * size, 0.137 * size), 7, 16, IRON_DK);
+    b.setMat(BRIGHT);
+    var last: rl.Vector3 = undefined;
+    for (0..19) |i| {
+        const angle = -1.76 + 3.52 * @as(f32, @floatFromInt(i)) / 18;
+        const p = v3(side * radius.x * @cos(angle) * 0.98, -0.014 * size, radius.z * @sin(angle) * 0.98);
+        if (i != 0) b.addCapsule(last, p, 0.006 * size, 0.006 * size, 6, if (sword) BRASS else IRON_LT);
+        if (i % 3 == 0) {
+            const r = rng.range(0.009, 0.012) * size;
+            b.addBlob(p, v3(r, r, r), 5, 8, if (rng.float() < 0.25) RUST else BRASS);
+        }
+        last = p;
+    }
+    return b.toMesh();
+}
+
+test "pauldrons rise independently with the sword and hinge on the shoulder joint" {
+    const k = Knight.spawn(v3(1, 0, 4), 0.9, 1.2, 0.43);
+    const chest = k.xf[CHEST];
+    for ([_]usize{ SHL, SHR }, [_]f32{ 1, -1 }, 0..) |bone, side, i| {
+        const socket = foe.markOn(k.xf[bone], mathx.zero3);
+        try std.testing.expect(mathx.lenV(mathx.subV(socket, foe.markOn(k.pauldronXf[i], mathx.zero3))) < 1e-5);
+        const raised = pauldronPose(chest, mul(rx(-150), chest), side);
+        const rim = v3(side * 0.1, 0, 0);
+        const up = mathx.normV(v3(chest.m4, chest.m5, chest.m6));
+        try std.testing.expect(mathx.dotV(up, mathx.subV(foe.markOn(raised, rim), foe.markOn(chest, rim))) > 0.045 * k.scale);
+    }
+}
+
 fn cuirassMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(4243);
@@ -3856,28 +3952,8 @@ fn cuirassMesh() rl.Mesh {
         }
     }
     b.addBox(v3(0, 0.020 * H, 0.106 * H), v3(0.020 * H, 0, 0), v3(0, 0.150 * H, 0), v3(0, 0, 0.016 * H), IRON_LT);
-    for ([_]f32{ 1, -1 }) |side| {
-        const sword = side < 0;
-        const big: f32 = if (sword) 1.26 else 0.92;
-        const reach: f32 = if (sword) 1.02 else 0.94;
-        const tilt: f32 = if (sword) 0.38 else 0.16;
-        const sx = side * SHOULDER_HALF * H * reach;
-        const sy: f32 = if (sword) 0.034 * H else 0.062 * H;
-        b.addBlob(v3(sx, sy, -0.006 * H), v3(0.116 * H * big, 0.086 * H * big, 0.148 * H * big), 7, 12, IRON);
-        b.addDome(v3(sx, sy + 0.044 * H, -0.006 * H), v3(side * tilt, 1.0, 0), 0.092 * H * big, 12, IRON_MD);
-        b.addBlob(v3(sx, sy - 0.052 * H, -0.006 * H), v3(0.104 * H * big, 0.040 * H * big, 0.132 * H * big), 6, 11, IRON_DK);
-        if (sword) {
-            b.addBox(
-                v3(sx * 1.06, sy - 0.072 * H, -0.004 * H),
-                v3(0.062 * H, 0, 0),
-                v3(0.010 * H, 0.046 * H, 0),
-                v3(0, 0, 0.078 * H),
-                IRON_MD,
-            );
-        }
-    }
     b.setMat(BRIGHT);
-    b.addCylinder(v3(0, 0.176 * H, -0.006 * H), v3(0, 0.190 * H, -0.006 * H), 0.106 * H, 0.094 * H, 11, IRON_LT);
+    b.addCylinder(v3(0, 0.087 * H, -0.006 * H), v3(0, 0.104 * H, -0.006 * H), 0.106 * H, 0.094 * H, 16, IRON_LT);
     for ([_]f32{ 1, -1 }) |side| {
         const big: f32 = if (side < 0) 1.10 else 1.0;
         const sx = side * SHOULDER_HALF * H;
@@ -3888,25 +3964,6 @@ fn cuirassMesh() rl.Mesh {
             0.016 * H * big,
             8,
             IRON_LT,
-        );
-    }
-    b.setMat(PLATE);
-    for ([_]f32{ 1, -1 }) |side| {
-        const sx = side * SHOULDER_HALF * H;
-        b.addBlob(v3(sx * 1.02, -0.010 * H, 0.048 * H), v3(0.022 * H, 0.022 * H, 0.018 * H), 5, 9, if (side < 0) RUST else BRASS);
-    }
-    b.setMat(BRIGHT);
-    var r: i32 = 0;
-    while (r < 10) : (r += 1) {
-        const a = rng.angle();
-        const yy = rng.range(-0.10, 0.14) * H;
-        const rr = 0.300 * H;
-        b.addBlob(
-            v3(mathx.cosf(a) * rr, yy, mathx.sinf(a) * rr * 0.68 - 0.006 * H),
-            v3(0.011 * H, 0.011 * H, 0.011 * H),
-            4,
-            8,
-            if (rng.float() < 0.35) RUST else IRON_LT,
         );
     }
     b.setMat(PLATE);
@@ -3955,7 +4012,12 @@ fn helmMesh() rl.Mesh {
         b.addCapsule(v3(0, 0.035 * H, 0.052 * H), brow, 0.006 * H, 0.009 * H, 8, BRASS);
         art.plume(&b, brow, v3(s * 0.067 * H, 0.082 * H, 0.007 * H), spur, v3(0, 0.006 * H, 0.019 * H), IRON_MD, BRASS);
     }
-    b.addDome(v3(0, 0.058 * H, 0.000 * H), v3(0, 1, 0), 0.047 * H, 12, IRON_DK);
+    b.addDome(v3(0, 0.058 * H, 0.000 * H), v3(0, 1, 0), 0.047 * H, 16, IRON_DK);
+    for ([_]f32{ -1, 0, 1 }) |rib| {
+        const ridge = v3(rib * 0.019 * H, 0.094 * H, 0);
+        b.addCapsule(v3(rib * 0.022 * H, 0.048 * H, 0.044 * H), ridge, 0.004 * H, 0.006 * H, 8, BRASS);
+        art.plume(&b, ridge, v3(rib * 0.032 * H, 0.161 * H, -0.045 * H), v3((rib * 0.039 - 0.021) * H, (0.107 - 0.018 * rib) * H, -0.152 * H), v3(0.013 * H, 0.007 * H, 0), BRASS, IRON_MD);
+    }
     for ([_]f32{ -1, 1 }) |sx| {
         const ox = sx * 0.021 * H;
         const oy = 0.026 * H + sx * 0.002 * H;
@@ -4018,7 +4080,11 @@ fn shinMesh(seed: u64) rl.Mesh {
     var rng = mathx.Rng.init(seed);
     const len = REST[KNEEL].y - REST[ANKL].y;
     b.setMat(PLATE);
-    b.addRoundBox(v3(0, -len * 0.42, 0.006 * H), v3(0.122 * H, len * 0.74, 0.112 * H), 0.044 * H, 3, 11, shade(IRON, rng.range(-3.0, 3.0)));
+    b.addRoundBox(v3(0, -len * 0.42, 0.006 * H), v3(0.122 * H, len * 0.74, 0.112 * H), 0.22, 6, 16, shade(IRON, rng.range(-3.0, 3.0)));
+    b.addBlob(v3(0, -0.013 * H, 0.062 * H), v3(0.068 * H, 0.056 * H, 0.039 * H), 8, 14, IRON_MD);
+    for ([_]f32{ -1, 1 }) |side| {
+        b.addCapsule(v3(side * 0.053 * H, 0.003 * H, 0.079 * H), v3(0, -0.034 * H, 0.096 * H), 0.005 * H, 0.007 * H, 7, BRASS);
+    }
     b.addCylinder(v3(0, -len * 0.82, 0.004 * H), v3(0, -len * 1.02, 0.004 * H), 0.056 * H, 0.066 * H, 11, IRON_DK);
     b.setMat(BRIGHT);
     b.addCapsule(v3(0, -len * 0.14, 0.058 * H), v3(0, -len * 0.72, 0.052 * H), 0.011 * H, 0.009 * H, 8, IRON_LT);
@@ -4192,6 +4258,20 @@ const SH_STANDOFF = 0.028 * H;
 const SH_LOW = v3(0, -SH_BOT, SH_THICK);
 const SH_HIGH = v3(0, SH_TOP, SH_THICK);
 
+const RIM_Y = -SH_BOT + 0.008 * H;
+const RIM_R = 0.013 * H;
+const RIM_OUT = 0.004 * H;
+
+fn shieldBottom(m: rl.Matrix, fs: f32) f32 {
+    var low = foe.markOn(m, SH_LOW).y;
+    inline for (0..SH_STAVES - 1) |i| {
+        const a = comptime lerpF(-SH_ARC_R, SH_ARC_L, @as(f32, @floatFromInt(i)) / SH_STAVES);
+        const point = comptime arcAt(a, RIM_Y, RIM_OUT);
+        low = @min(low, foe.markOn(m, point).y - RIM_R * fs);
+    }
+    return low;
+}
+
 /// A point on the arc's midline: `a` radians round the curve (+ = the wrap side), `y` up the stave, `out` metres proud of the face along that stave's own normal.
 fn arcAt(a: f32, y: f32, out: f32) rl.Vector3 {
     return v3(
@@ -4277,7 +4357,7 @@ fn shieldMesh() rl.Mesh {
         const a1 = mathx.lerpF(-SH_ARC_R, SH_ARC_L, @as(f32, @floatFromInt(s + 1)) / SH_STAVES);
         b.addCapsule(arcAt(a0, topAt(a0) - 0.006 * H, 0.004 * H), arcAt(a1, topAt(a1) - 0.006 * H, 0.004 * H), 0.016 * H, 0.014 * H, 7, IRON_LT);
         if (s < SH_STAVES - 2) {
-            b.addCapsule(arcAt(a0, -SH_BOT + 0.008 * H, 0.004 * H), arcAt(a1, -SH_BOT + 0.008 * H, 0.004 * H), 0.013 * H, 0.011 * H, 7, RUST);
+            b.addCapsule(arcAt(a0, RIM_Y, RIM_OUT), arcAt(a1, RIM_Y, RIM_OUT), RIM_R, 0.011 * H, 7, RUST);
         }
     }
     b.addCapsule(arcAt(-SH_ARC_R, topAt(-SH_ARC_R) - 0.010 * H, 0.004 * H), arcAt(-SH_ARC_R, -SH_BOT + 0.050 * H, 0.004 * H), 0.015 * H, 0.012 * H, 8, IRON_LT);
@@ -4525,6 +4605,19 @@ test "THE SWORD IS CARRIED HIGH — blade up past his sword shoulder, where it c
     std.debug.print("  blade clears: shoulder {d:.2} m, skull {d:.2} m; stands {d:.2} m over his crown\n", .{ clear.to(&k, SHR, root, tip), clear.to(&k, SKULL, root, tip), tip.y - crown });
     try std.testing.expect(clear.to(&k, SHR, root, tip) > 0.55);
     try std.testing.expect(clear.to(&k, SKULL, root, tip) > 1.0);
+}
+
+test "the tower rim clears the floor as the shield arm folds and opens at close quarters" {
+    var k = Knight.spawn(mathx.zero3, 0, 1, 0.35);
+    for (0..240) |_| {
+        _ = k.update(1.0 / 60.0, v3(0, 0, 1.9), 400, .{});
+        k.pos.x = 0;
+        k.pos.z = 0;
+        const hub = foe.markOn(k.shXf, mathx.zero3);
+        const wrist = foe.markOn(k.xf[WRL], mathx.zero3);
+        try std.testing.expect(mathx.lenV(mathx.subV(hub, wrist)) <= mathx.lenV(k.shieldGrip) * k.rigScale() + 0.001);
+        try std.testing.expect(shieldBottom(k.shXf, k.rigScale()) >= k.pos.y - 0.001);
+    }
 }
 
 test "THE DOOR IS A FULL-HEIGHT WALL — ankle to chin, bowed, and the creature still visible over it" {

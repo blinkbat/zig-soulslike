@@ -35,6 +35,8 @@ const JAW = wolf.JAW;
 const TAIL0 = wolf.TAIL0;
 const TAIL1 = wolf.TAIL1;
 const TAIL2 = wolf.TAIL2;
+const TUFT = v3(0, -0.162 * W, -0.36 * W);
+const TUFT_DROP = 0.137 * W;
 const EARL = wolf.EARL;
 const EARR = wolf.EARR;
 
@@ -826,11 +828,12 @@ pub const Mastodon = struct {
         const bounce = 0.008 * W * mathx.sinf(cyc * 2.0) * m + TAIL_HOP * W * whip;
         const crouch = 0.14 * lg.crouch + 0.24 * lg.down + 0.06 * load + 0.08 * react + 0.42 * dk + 0.07 * mathx.maxF(0, -bite);
         const pitch = 6.0 * load + 10.0 * mathx.maxF(0, butt) - 5.0 * mathx.maxF(0, -butt) + 14.0 * lg.crouch - 10.0 * lg.air + 12.0 * lg.down - 4.0 * react + 9.0 * mathx.maxF(0, bite) - 4.0 * mathx.maxF(0, -bite) + 7.0 * whip;
-        const breath = (mathx.sinf(self.elapsed * 0.9) * 0.006 + mathx.sinf(self.elapsed * 0.45 + self.seed * 4.0) * 0.004) * W;
+        const breath = (mathx.sinf(self.elapsed * 0.9) * 0.006 + mathx.sinf(self.elapsed * 0.45 + self.seed * 4.0) * 0.004) * W * (1 - dk);
+        const hipPitch = 0.15 * pitch;
 
         var wx: [N]rl.Matrix = undefined;
         wx[ROOT] = mul3(
-            mul(scaleM(fs, fs, fs), mul3(rx(-pitch), rz(roll + 52.0 * mathx.smoothstep(0, 1, dk)), ry(0))),
+            mul(scaleM(fs, fs, fs), mul(rx(-hipPitch), rz(roll + 52.0 * mathx.smoothstep(0, 1, dk)))),
             mul(tr(0, (self.rest[ROOT].y + breath + bounce - crouch * W) * fs + self.lift + sink, 0), ry(mathx.degrees(self.facing))),
             heromod.rootAt(self.pos),
         );
@@ -842,22 +845,30 @@ pub const Mastodon = struct {
         const rear = mathx.maxF(0, -butt);
         const drive = mathx.maxF(0, butt);
         const neckPitch = 14.0 * m * 0.3 - 8.0 * react - 26.0 * rear + 24.0 * drive + 22.0 * load - 24.0 * mathx.maxF(0, -bite) + 26.0 * mathx.maxF(0, bite) + 30.0 * lg.down - 10.0 * lg.air;
-        heromod.setJoint(&wx, &self.rest, NECK, CHEST, mul(rx(neckPitch), ry(sway * 0.6)));
+        heromod.setJoint(&wx, &self.rest, NECK, CHEST, mul(rx(neckPitch - (pitch - hipPitch)), ry(sway * 0.6)));
         heromod.setJoint(&wx, &self.rest, HEAD, NECK, mul(rx(6.0 + 14.0 * react + 10.0 * drive - 8.0 * rear + 8.0 * load - 20.0 * dk), ry(sway * 0.5 + 55.0 * self.heroSide * mathx.maxF(0, tail) + 16.0 * toss * mathx.sinf(self.t * 28.0))));
         const jaw = 4.0 + 58.0 * mathx.maxF(0, -bite) - 2.0 * mathx.maxF(0, bite) + 14.0 * react + 26.0 * dk + 12.0 * load + 20.0 * lg.air;
         heromod.setJoint(&wx, &self.rest, JAW, HEAD, rx(jaw));
 
-        const lazy = mathx.sinf(self.elapsed * 1.6 + self.seed * 5.0) * (5.0 + 10.0 * m) * (1.0 - dk);
+        const beat = self.elapsed * 1.6 + self.seed * 5.0;
+        const sweep = (5.0 + 10.0 * m) * (1.0 - dk) * (1 - @abs(tail));
         const lash = self.tailSide * 110.0 * tail;
-        heromod.setJoint(&wx, &self.rest, TAIL0, ROOT, mul(ry(lazy + lash * 0.55), rx(-10.0 + 20.0 * dk + 14.0 * @abs(tail))));
-        heromod.setJoint(&wx, &self.rest, TAIL1, TAIL0, mul(ry(lazy * 0.8 + lash * 0.35), rx(8.0 + 6.0 * @abs(tail))));
-        heromod.setJoint(&wx, &self.rest, TAIL2, TAIL1, mul(ry(lazy * 0.6 + lash * 0.25), rx(10.0)));
-        const flap = mathx.sinf(self.elapsed * 1.1 + self.seed * 3.0) * 10.0 * (1.0 - load);
+        heromod.setJoint(&wx, &self.rest, TAIL0, ROOT, mul(ry(mathx.sinf(beat) * sweep + lash * 0.55), rx(-10.0 + 20.0 * dk + 14.0 * @abs(tail))));
+        heromod.setJoint(&wx, &self.rest, TAIL1, TAIL0, mul(ry(mathx.sinf(beat - 0.47) * sweep * 0.8 + lash * 0.35), rx(8.0 + 6.0 * @abs(tail))));
+        heromod.setJoint(&wx, &self.rest, TAIL2, TAIL1, mul(ry(mathx.sinf(beat - 0.95) * sweep * 0.6 + lash * 0.25), rx(10.0)));
+        wx[TAIL2] = foe.restOnFloor(wx[TAIL2], mathx.zero3, TUFT, self.pos.y + sink + 1.26 * TUFT_DROP * fs);
+        const flap = mathx.sinf(self.elapsed * 1.1 + self.seed * 3.0) * 10.0 * (1.0 - load) * (1 - dk);
         heromod.setJoint(&wx, &self.rest, EARL, HEAD, mul(rz(-24.0 - flap - 18.0 * react), ry(-30.0 * load)));
         heromod.setJoint(&wx, &self.rest, EARR, HEAD, mul(rz(24.0 + flap + 18.0 * react), ry(30.0 * load + 13 * art.glance(self.elapsed * 0.58, self.seed) * (1 - dk))));
 
         const tuck: f32 = if (self.state == .lunge_air) 0.5 * lg.air else dk * 0.5;
-        wolf.legs(&wx, &self.rest, W, ph, g, stride, m * (1.0 - dk) * (1.0 - lg.air), crouch, tuck);
+        wolf.groundLegs(&wx, &self.rest, W, ph, g, stride, m * (1.0 - dk) * (1.0 - lg.air), .{
+            .scale = fs,
+            .yaw = self.facing,
+            .ground = self.pos.y + sink + self.lift,
+            .drop = 0,
+            .tuck = tuck,
+        });
         self.xf = wx;
     }
 };
@@ -931,9 +942,9 @@ fn buildBones() [N]rl.Mesh {
     mesh[NECK] = neckMesh();
     mesh[HEAD] = headMesh();
     mesh[JAW] = jawMesh();
-    mesh[TAIL0] = tailMesh(0, 0.30);
-    mesh[TAIL1] = tailMesh(1, 0.34);
-    mesh[TAIL2] = tailMesh(2, 0.36);
+    mesh[TAIL0] = tailMesh(0);
+    mesh[TAIL1] = tailMesh(1);
+    mesh[TAIL2] = tailMesh(2);
     mesh[EARL] = earMesh(1.0);
     mesh[EARR] = earMesh(-1.0);
     inline for (.{ wolf.SHL, wolf.SHR }, .{ 1.0, -1.0 }) |b, s| mesh[b] = columnMesh(s, segLen(b), 0.115, 0.098, false);
@@ -962,7 +973,8 @@ fn hornInto(b: *Builder, rng: *mathx.Rng, root: rl.Vector3, dir: rl.Vector3, len
 fn hipMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.hide);
-    b.addBlob(v3(0, 0.02 * W, 0.02 * W), v3(0.22 * W, 0.20 * W, 0.26 * W), 10, 8, HIDE);
+    art.mottled(&b, v3(0, 0.02 * W, 0.02 * W), v3(0.22 * W, 0.20 * W, 0.26 * W), 12, 19, HIDE_DK, HIDE, 7);
+    art.ruff(&b, v3(0, 0.06 * W, 0.02 * W), 0.186 * W, 0.215 * W, HIDE, HIDE_DK, .{ .count = 29, .seed = 0x3141, .reach = 0.067 * W, .fall = 0.245 * W, .width = 0.05 * W, .sweep = 0.86 });
     b.addBlob(v3(0, -0.10 * W, 0.04 * W), v3(0.19 * W, 0.10 * W, 0.22 * W), 8, 6, BELLY);
     b.addBlob(v3(0, 0.14 * W, -0.02 * W), v3(0.14 * W, 0.07 * W, 0.20 * W), 6, 6, HIDE_DK);
     return b.toMesh();
@@ -971,7 +983,8 @@ fn hipMesh() rl.Mesh {
 fn loinMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.hide);
-    b.addBlob(v3(0, 0.005 * W, 0.08 * W), v3(0.235 * W, 0.215 * W, 0.34 * W), 10, 8, HIDE);
+    art.mottled(&b, v3(0, 0.005 * W, 0.08 * W), v3(0.235 * W, 0.215 * W, 0.34 * W), 12, 19, HIDE_DK, HIDE_LT, 8);
+    art.ruff(&b, v3(0, 0.047 * W, 0.08 * W), 0.205 * W, 0.30 * W, HIDE, HIDE_DK, .{ .count = 37, .seed = 0x3142, .reach = 0.065 * W, .fall = 0.295 * W, .width = 0.054 * W, .sweep = -0.45 });
     b.addBlob(v3(0, -0.14 * W, 0.08 * W), v3(0.21 * W, 0.10 * W, 0.30 * W), 8, 6, BELLY);
     return b.toMesh();
 }
@@ -999,7 +1012,8 @@ fn withersMesh() rl.Mesh {
     while (i < 5) : (i += 1) {
         const f = @as(f32, @floatFromInt(i)) / 4.0;
         const z = (-0.28 + 0.36 * f) * W;
-        hornInto(&b, &rng, v3(rng.signed() * 0.03 * W, (0.28 - 0.04 * f) * W, z), v3(rng.signed() * 0.3, 1.0, -0.35 + 0.5 * f), (0.16 + 0.08 * rng.float()) * W, 0.040 * W);
+        const y = 0.20 + 0.085 * @sqrt(1 - (z / W + 0.10) * (z / W + 0.10) / (0.24 * 0.24));
+        hornInto(&b, &rng, v3(rng.signed() * 0.03 * W, y * W, z), v3(rng.signed() * 0.3, 1.0, -0.35 + 0.5 * f), (0.16 + 0.08 * rng.float()) * W, 0.040 * W);
     }
     inline for (.{ 1.0, -1.0 }) |side| {
         var k: u32 = 0;
@@ -1030,16 +1044,26 @@ fn headMesh() rl.Mesh {
     var rng = mathx.Rng.init(0x3A03);
     b.setMat(.hide);
     b.addBlob(v3(0, 0.02 * W, 0.02 * W), v3(0.17 * W, 0.15 * W, 0.20 * W), 9, 7, HIDE);
-    b.addBlob(v3(0, -0.02 * W, 0.16 * W), v3(0.13 * W, 0.10 * W, 0.12 * W), 8, 6, HIDE_LT);
+    art.mottled(&b, v3(0, -0.02 * W, 0.16 * W), v3(0.13 * W, 0.10 * W, 0.12 * W), 11, 19, HIDE, HIDE_LT, 6);
+    for ([_]f32{ -1, 1 }) |s| {
+        b.addBlob(v3(s * 0.045 * W, -0.009 * W, 0.269 * W), v3(0.021 * W, 0.014 * W, 0.012 * W), 6, 10, HIDE_DK);
+        b.addCapsule(v3(s * 0.065 * W, 0.090 * W, 0.154 * W), v3(s * 0.149 * W, 0.062 * W, 0.094 * W), 0.030 * W, 0.027 * W, 10, HIDE_DK);
+    }
     b.addBlob(v3(0, 0.10 * W, -0.04 * W), v3(0.14 * W, 0.08 * W, 0.14 * W), 6, 6, HIDE_DK);
     b.setMat(.plain);
     inline for (.{ 1.0, -1.0 }) |side| {
-        b.addBlob(v3(side * 0.12 * W, 0.05 * W, 0.12 * W), v3(0.026 * W, 0.022 * W, 0.020 * W), 5, 6, EYE);
+        b.addBlob(v3(side * 0.128 * W, 0.046 * W, 0.125 * W), v3(0.026 * W, 0.021 * W, 0.022 * W), 8, 13, EYE);
+        b.addBlob(v3(side * 0.142 * W, 0.044 * W, 0.141 * W), v3(0.010 * W, 0.012 * W, 0.010 * W), 6, 10, HIDE_DK);
     }
     b.setMat(.stone);
     inline for (.{ 1.0, -1.0 }) |side| {
         hornInto(&b, &rng, v3(side * 0.10 * W, 0.12 * W, 0.08 * W), v3(side * 0.7, 0.8, 0.9), 0.30 * W, 0.052 * W);
-        hornInto(&b, &rng, v3(side * 0.13 * W, -0.05 * W, 0.20 * W), v3(side * 0.5, 0.2, 1.0), 0.20 * W, 0.040 * W);
+        const socket = v3(side * 0.101 * W, -0.046 * W, 0.184 * W);
+        const bow = v3(side * 0.176 * W, -0.069 * W, 0.295 * W);
+        const end = v3(side * 0.231 * W, (-0.038 + side * 0.013) * W, 0.384 * W);
+        b.addCapsule(socket, bow, 0.043 * W, 0.031 * W, 11, HORN_DK);
+        b.addCapsule(bow, end, 0.031 * W, 0.020 * W, 10, HORN);
+        b.addCapsule(end, mathx.addV(end, v3(side * 0.009 * W, 0.064 * W, 0.033 * W)), 0.020 * W, 0.009 * W, 9, HORN_LT);
         hornInto(&b, &rng, v3(side * 0.15 * W, 0.06 * W, -0.06 * W), v3(side * 1.0, 0.4, -0.2), 0.14 * W, 0.034 * W);
     }
     var i: u32 = 0;
@@ -1073,15 +1097,16 @@ fn jawMesh() rl.Mesh {
     return b.toMesh();
 }
 
-fn tailMesh(i: u32, len: f32) rl.Mesh {
+fn tailMesh(i: u32) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.hide);
     const r0: f32 = 0.070 - 0.014 * @as(f32, @floatFromInt(i));
     const rest = restPose();
-    const tip = if (i < 2) mathx.subV(rest[TAIL0 + i + 1], rest[TAIL0 + i]) else v3(0, -len * 0.45 * W, -len * W);
+    const tip = if (i < 2) mathx.subV(rest[TAIL0 + i + 1], rest[TAIL0 + i]) else TUFT;
     b.addCapsule(v3(0, 0, 0), tip, r0 * W, r0 * 0.78 * W, 7, HIDE_DK);
     if (i == 2) {
-        b.addBlob(tip, v3(0.075 * W, 0.070 * W, 0.085 * W), 4, 8, HIDE_LT);
+        b.addBlob(tip, v3(0.056 * W, 0.061 * W, 0.072 * W), 7, 10, HIDE);
+        art.ruff(&b, tip, 0.041 * W, 0.039 * W, HIDE_DK, HIDE_LT, .{ .count = 13, .seed = 441, .reach = 0.033 * W, .fall = TUFT_DROP, .width = 0.031 * W, .sweep = 1.13 });
     }
     return b.toMesh();
 }
@@ -1089,8 +1114,13 @@ fn tailMesh(i: u32, len: f32) rl.Mesh {
 fn earMesh(side: f32) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.hide);
-    b.addBlob(v3(side * 0.09 * W, 0.02 * W, -0.02 * W), v3(0.11 * W, 0.15 * W, 0.030 * W), 5, 7, HIDE);
-    b.addBlob(v3(side * 0.08 * W, 0.02 * W, -0.01 * W), v3(0.08 * W, 0.11 * W, 0.020 * W), 4, 6, HIDE_LT);
+    b.addCapsule(v3(-side * 0.038 * W, -0.046 * W, 0.042 * W), v3(side * 0.086 * W, 0.042 * W, -0.015 * W), 0.044 * W, 0.039 * W, 10, HIDE_DK);
+    art.mottled(&b, v3(side * 0.102 * W, 0.014 * W, -0.022 * W), v3(0.129 * W, 0.156 * W, 0.036 * W), 12, 19, HIDE_DK, HIDE, 6);
+    for (0..6) |i| {
+        const angle = -1.42 + 0.55 * @as(f32, @floatFromInt(i)) + 0.05 * side;
+        const rim = v3(side * (0.100 + 0.120 * @cos(angle)) * W, (0.011 + 0.144 * @sin(angle)) * W, -0.010 * W);
+        b.addCapsule(v3(side * 0.041 * W, 0, 0.008 * W), rim, 0.009 * W, 0.004 * W, 7, HIDE_LT);
+    }
     return b.toMesh();
 }
 
@@ -1119,6 +1149,27 @@ fn footMesh() rl.Mesh {
     return b.toMesh();
 }
 
+
+test "the mastodon's pads and trailing tuft clear the ground at every stride phase" {
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |size| {
+        var m = Mastodon.spawn(v3(2, 1.7, 3), 1.2, size, 0.35);
+        for ([_]f32{ 0, WALK_SPEED, CHARGE_SPEED }) |speed| {
+            m.speedS = speed;
+            for (0..96) |i| {
+                m.phase = @as(f32, @floatFromInt(i)) / 96;
+                m.elapsed = 4 * m.phase;
+                m.pose();
+                var lowest: f32 = 1e9;
+                for ([_]usize{ wolf.PAWL, wolf.PAWR, wolf.HPAWL, wolf.HPAWR }) |paw| {
+                    const toe = foe.markOn(m.xf[paw], v3(0, 0, 0.11 * W));
+                    lowest = @min(lowest, toe.y, m.footWorld(paw).y);
+                }
+                try std.testing.expectApproxEqAbs(m.pos.y, lowest, 0.004 * size);
+                try std.testing.expect(foe.markOn(m.xf[TAIL2], TUFT).y >= m.pos.y + TUFT_DROP * size);
+            }
+        }
+    }
+}
 
 test "IT IS AN ELEPHANT ON ITS FEET: lateral sequence at every speed, never an aerial phase, a stride a beast's length" {
     const walk = gaitAt(WALK_SPEED);

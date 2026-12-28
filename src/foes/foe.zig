@@ -1069,6 +1069,55 @@ pub fn markOn(bone: rl.Matrix, at: rl.Vector3) rl.Vector3 {
     return rl.math.vector3Transform(at, bone);
 }
 
+pub fn restOnFloor(held: rl.Matrix, handle: rl.Vector3, end: rl.Vector3, floor: f32) rl.Matrix {
+    const point = markOn(held, end);
+    if (point.y >= floor) return held;
+    const pivot = markOn(held, handle);
+    const arm = mathx.subV(point, pivot);
+    const reach = mathx.lenV(arm);
+    const rise = mathx.clampF(floor - pivot.y, -reach, reach);
+    const forward = if (@abs(held.m9) > 0.9 * mathx.lenV(mathx.v3(held.m8, held.m9, held.m10)))
+        mathx.v3(held.m4, 0, held.m6)
+    else
+        mathx.v3(held.m8, 0, held.m10);
+    const heading = mathx.normVOr(mathx.v3(arm.x, 0, arm.z), mathx.normV(forward));
+    var direction = mathx.scaleV(heading, @sqrt(@max(0, reach * reach - rise * rise)));
+    direction.y = rise;
+    const frame = alongBone(held, mathx.subV(end, handle), direction, pivot);
+    return mathx.mul(mathx.tr(-handle.x, -handle.y, -handle.z), frame);
+}
+
+test "the pole meets the floor without slipping in the hand or changing length" {
+    const handle = mathx.v3(0.03, -0.08, 0.015);
+    const tip = mathx.v3(0, -1, 0);
+    const held = mathx.mul3(mathx.scaleM(1.7, 1.7, 1.7), mathx.rx(28), mathx.tr(3, 1, 4));
+    const seated = restOnFloor(held, handle, tip, 0.2);
+    const pouch = mathx.v3(0, 0, 1);
+    const sling = restOnFloor(mathx.rx(90), mathx.zero3, pouch, -0.2);
+    try std.testing.expectApproxEqAbs(@as(f32, -0.2), markOn(sling, pouch).y, 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), markOn(seated, tip).y, 1e-5);
+    try std.testing.expect(mathx.lenV(mathx.subV(markOn(seated, handle), markOn(held, handle))) < 1e-5);
+    try std.testing.expectApproxEqAbs(mathx.lenV(mathx.subV(handle, tip)) * 1.7, mathx.lenV(mathx.subV(markOn(seated, handle), markOn(seated, tip))), 1e-5);
+}
+
+pub fn alongBone(base: rl.Matrix, local: rl.Vector3, direction: rl.Vector3, at: rl.Vector3) rl.Matrix {
+    const from = mathx.normV(mathx.subV(markOn(base, local), markOn(base, mathx.zero3)));
+    const turn = rl.math.quaternionToMatrix(rl.math.quaternionFromVector3ToVector3(from, mathx.normV(direction)));
+    var orient = base;
+    orient.m12 = 0;
+    orient.m13 = 0;
+    orient.m14 = 0;
+    return mathx.mul3(orient, turn, mathx.tr(at.x, at.y, at.z));
+}
+
+pub fn strideOffset(phase: f32, strideLength: f32, lift: f32) rl.Vector3 {
+    const p = @mod(phase, 1);
+    const u = @max(0, 2 * p - 1);
+    const travel = if (p < 0.5) 0.25 - p else u * u * (3 - 2 * u) - 0.5 * u - 0.25;
+    const swing = mathx.sinf(std.math.pi * u);
+    return v3(0, lift * swing * swing, travel * strideLength);
+}
+
 /// `off` METRES along `mathx.perpXZNeg(facing)`, lifted off the stand. Spelled out by hand, a flipped sign mirrors
 /// that one creature's dust and nothing else.
 pub fn asidePoint(base: rl.Vector3, facing: rl.Vector3, off: f32, lift: f32) rl.Vector3 {
@@ -1098,6 +1147,33 @@ pub fn applyPoseChannels(self: anytype, comptime FIELDS: anytype, values: [FIELD
 pub fn hemXform(root: rl.Matrix, lean: f32, phase: f32, moving: f32, sway: f32) rl.Matrix {
     const swayLag = sway * mathx.sinf(std.math.tau * phase - 0.9) * moving;
     return mathx.mul(mathx.mul(mathx.rx(lean), mathx.rz(swayLag)), root);
+}
+
+pub fn floorDrape(drape: rl.Matrix, floor: f32, drop: f32, radius: f32) rl.Matrix {
+    const depth = drop * drape.m5 + radius * @sqrt(drape.m1 * drape.m1 + drape.m9 * drape.m9);
+    if (depth <= drape.m13 - floor or depth <= 0) return drape;
+    const k = mathx.clampF((drape.m13 - floor) / depth, 0.05, 1);
+    var m = drape;
+    m.m1 *= k;
+    m.m5 *= k;
+    m.m9 *= k;
+    return m;
+}
+
+test "a fallen hem keeps its waist and lateral sweep while the low edge meets the floor" {
+    const tilted = mathx.mul3(mathx.rx(24), mathx.rz(-14), mathx.tr(3, 1.3, -2));
+    const laid = floorDrape(tilted, 1, 0.93, 0.41);
+    var low: f32 = 100;
+    for (0..128) |i| {
+        const a = @as(f32, @floatFromInt(i)) * std.math.tau / 128;
+        const edge = mathx.v3(0.41 * @cos(a), -0.93, 0.41 * @sin(a));
+        const point = markOn(laid, edge);
+        try std.testing.expectApproxEqAbs(markOn(tilted, edge).x, point.x, 1e-5);
+        try std.testing.expectApproxEqAbs(markOn(tilted, edge).z, point.z, 1e-5);
+        low = @min(low, point.y);
+    }
+    try std.testing.expectApproxEqAbs(@as(f32, 1), low, 0.0001);
+    try std.testing.expectEqual(tilted.m13, laid.m13);
 }
 
 /// ONE MESH PER BONE OFF THE REST POSE, for a rig whose whole body is built by index rather than part by part — the creature owes `buildBone` and nothing else.
@@ -1339,7 +1415,15 @@ pub fn idleLatch(self: anytype, blade: Blade) void {
 }
 
 pub fn reached(self: anytype, blade: Blade) ?Strike {
-    return reachedPart(self, &self.vit, blade, .{ .center = self.centerWorld(), .r = self.hurtRadius() });
+    if (offField(self) or !canStrike(&self.hitLatch, blade)) return null;
+    const part = Part{ .center = self.centerWorld(), .r = self.hurtRadius() };
+    const contact = strikeContact(part, blade) orelse return null;
+    if (comptime @hasDecl(@TypeOf(self.*), "hullTouches")) {
+        if (!self.hullTouches(blade.a, blade.b, blade.r) and !self.hullTouches(blade.a0, blade.b0, blade.r)) return null;
+    }
+    const s = landStrike(&self.vit, &self.hitLatch, part, blade, contact);
+    noteStruck(self, blade, s);
+    return s;
 }
 
 /// A PART is a sphere tested BEFORE the body's, on the body's own swing latch — so one swing lands on the rider or the host, never both. `vit` is whose pool the blow goes into: the host's for a head, the rider's own for a rider.
@@ -3332,6 +3416,8 @@ test "A BLAST'S SHAFT POINTS BACK AT THE BLAST — the snap faces it and the shi
 
 
 pub const Victim = enum { hero, spirit, foe };
+pub const Pick = struct { group: usize, idx: usize };
+pub const ShotTarget = union(Victim) { hero, spirit, foe: Pick };
 
 pub const THREAT_HALFLIFE: f32 = 5.0;
 /// Only the RATIO to `THREAT_PROX` matters; 1.0 so damage numbers read directly as threat.
@@ -3350,11 +3436,19 @@ pub const Threat = struct {
     at: rl.Vector3 = mathx.zero3,
     hasSpirit: bool = false,
     atFoe: rl.Vector3 = mathx.zero3,
-    hasFoe: bool = false,
+    pick: ?Pick = null,
     distHero: f32 = mathx.LONG_AGO,
     distFoe: f32 = mathx.LONG_AGO,
     charmed: bool = false,
     confused: bool = false,
+
+    pub fn shotTarget(self: *const Threat) ?ShotTarget {
+        return switch (self.on) {
+            .hero => .hero,
+            .spirit => if (self.hasSpirit) .spirit else null,
+            .foe => .{ .foe = self.pick orelse return null },
+        };
+    }
 
     pub fn aim(self: *const Threat, heroPos: rl.Vector3) rl.Vector3 {
         if (self.on == .foe) return self.atFoe;
@@ -3388,7 +3482,7 @@ pub const Threat = struct {
             return;
         }
         if (self.confused) {
-            self.on = if (self.hasFoe and self.distFoe < distHero) .foe else .hero;
+            self.on = if (self.pick != null and self.distFoe < distHero) .foe else .hero;
             return;
         }
         if (self.on == .foe) self.on = .hero;
@@ -3417,20 +3511,20 @@ pub const Blow = struct {
     from: rl.Vector3,
     pull: f32 = 0,
     on: Victim = .hero,
-    at: rl.Vector3 = mathx.zero3,
 };
 
+const Turned = struct { hit: combat.Hit, from: rl.Vector3, at: rl.Vector3, pick: Pick };
 pub const TURNED_CAP: usize = 32;
-pub var turned: [TURNED_CAP]Blow = undefined;
-pub var turnedN: usize = 0;
+var turned: [TURNED_CAP]Turned = undefined;
+var turnedN: usize = 0;
 
-fn pushTurned(b: Blow) void {
+fn pushTurned(b: Turned) void {
     if (turnedN >= TURNED_CAP) return;
     turned[turnedN] = b;
     turnedN += 1;
 }
 
-pub fn takeTurned() []const Blow {
+pub fn takeTurned() []const Turned {
     return turned[0..turnedN];
 }
 
@@ -3445,7 +3539,7 @@ pub fn worseBlow(worst: *?Blow, h: combat.Hit, from: rl.Vector3, th: *const Thre
 pub fn worsePull(worst: *?Blow, h: combat.Hit, from: rl.Vector3, th: *const Threat, pull: f32) void {
     const on = th.on;
     if (on == .foe) {
-        pushTurned(.{ .hit = h, .from = from, .on = on, .at = th.atFoe });
+        if (th.pick) |pick| pushTurned(.{ .hit = h, .from = from, .at = th.atFoe, .pick = pick });
         return;
     }
     const cand = Blow{ .hit = h, .from = from, .on = on, .pull = pull };
@@ -3602,23 +3696,26 @@ pub fn strike(vit: *combat.Vitals, hitLatch: *bool, center: rl.Vector3, hurtR: f
 }
 
 pub fn strikeAt(vit: *combat.Vitals, hitLatch: *bool, part: Part, blade: Blade) ?Strike {
-    if (blade.pierce) {
-        if (!blade.active) return null;
-    } else {
-        if (!blade.active) {
-            hitLatch.* = false;
-            return null;
-        }
-        if (hitLatch.*) return null;
-    }
-    const center = part.center;
+    if (!canStrike(hitLatch, blade)) return null;
+    return landStrike(vit, hitLatch, part, blade, strikeContact(part, blade) orelse return null);
+}
+
+fn canStrike(hitLatch: *bool, blade: Blade) bool {
+    if (!blade.pierce and !blade.active) hitLatch.* = false;
+    return blade.active and (blade.pierce or !hitLatch.*);
+}
+
+fn strikeContact(part: Part, blade: Blade) ?rl.Vector3 {
     const reach = part.r + blade.r;
-    const q1 = mathx.closestOnSegV(center, blade.a, blade.b);
-    const hit1 = mathx.lenV(mathx.subV(center, q1)) <= reach;
-    const q0 = mathx.closestOnSegV(center, blade.a0, blade.b0);
-    if (!(hit1 or mathx.lenV(mathx.subV(center, q0)) <= reach)) return null;
+    const q1 = mathx.closestOnSegV(part.center, blade.a, blade.b);
+    if (mathx.lenV(mathx.subV(part.center, q1)) <= reach) return q1;
+    const q0 = mathx.closestOnSegV(part.center, blade.a0, blade.b0);
+    return if (mathx.lenV(mathx.subV(part.center, q0)) <= reach) q0 else null;
+}
+
+fn landStrike(vit: *combat.Vitals, hitLatch: *bool, part: Part, blade: Blade, contact: rl.Vector3) Strike {
     if (!blade.pierce) hitLatch.* = true;
-    const contact = if (hit1) q1 else q0;
+    const center = part.center;
     var sweep = if (blade.pierce)
         mathx.subV(blade.b, blade.a)
     else
@@ -3632,6 +3729,40 @@ pub fn strikeAt(vit: *combat.Vitals, hitLatch: *bool, part: Part, blade: Blade) 
         return .{ .contact = contact, .dir = dir, .reaction = vit.hitPoise(out, part.poiseK) };
     }
     return .{ .contact = contact, .dir = dir, .reaction = vit.hitPoise(blade.hit, part.poiseK) };
+}
+
+test "a sphere miss skips hulls, a hull miss leaves the swing open and either segment can land" {
+    const Dummy = struct {
+        leash: Leash = .{},
+        threat: Threat = .{},
+        facing: f32 = 0,
+        hitLatch: bool = false,
+        vit: combat.Vitals = combat.Vitals.initFoe(100, 10, 20),
+        probes: usize = 0,
+
+        fn centerWorld(_: *const @This()) rl.Vector3 {
+            return mathx.zero3;
+        }
+        fn hurtRadius(_: *const @This()) f32 {
+            return 1;
+        }
+        fn hullTouches(self: *@This(), a: rl.Vector3, _: rl.Vector3, r: f32) bool {
+            self.probes += 1;
+            return @abs(a.x) <= 0.5 + r;
+        }
+    };
+    var f = Dummy{};
+    const far = v3(3, 0, 0);
+    var blade = Blade{ .active = true, .r = 0.25, .a = far, .b = far, .a0 = far, .b0 = far, .hit = .{ .dmg = 1 } };
+    try std.testing.expect(reached(&f, blade) == null and f.probes == 0);
+    blade.a = v3(1, 0, 0);
+    try std.testing.expect(reached(&f, blade) == null and !f.hitLatch and f.probes == 2);
+    blade.a0 = v3(0.75, 0, 0);
+    try std.testing.expect(reached(&f, blade) != null and f.hitLatch and f.probes == 4);
+    try std.testing.expect(reached(&f, blade) == null and f.probes == 4);
+    try std.testing.expect(reached(&f, .{}) == null and !f.hitLatch);
+    blade.a = blade.a0;
+    try std.testing.expect(reached(&f, blade) != null and f.probes == 5);
 }
 
 test "THE CULL KILLS THROUGH ARMOUR — a coat may not hold a body above the line the perk names" {
@@ -4217,11 +4348,12 @@ test "DEATH WINS THE FRAME — a corpse is never also DOWNED, or the stagger sta
 }
 
 test "A CHARMED BODY WITH NOTHING TO TURN ON DOES NOT TURN BACK ON HIM" {
-    var t = Threat{ .charmed = true, .hasFoe = false };
+    var t = Threat{ .charmed = true };
     t.tick(1.0 / 60.0, 4.0, mathx.LONG_AGO, false);
     try std.testing.expectEqual(Victim.foe, t.on);
 
-    var c = Threat{ .confused = true, .hasFoe = true, .distFoe = 2.0 };
+    try std.testing.expect(t.shotTarget() == null);
+    var c = Threat{ .confused = true, .pick = .{ .group = 0, .idx = 0 }, .distFoe = 2.0 };
     c.tick(1.0 / 60.0, 9.0, mathx.LONG_AGO, false);
     try std.testing.expectEqual(Victim.foe, c.on);
     c.distFoe = 12.0;

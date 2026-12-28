@@ -722,18 +722,65 @@ comptime {
     }
 }
 
-fn sentence(buf: []u8, n: usize) ?[:0]const u8 {
-    if (n + 2 > buf.len) return null;
+fn sentence(buf: []u8, n: usize) ![:0]const u8 {
+    if (n + 2 > buf.len) return error.NoSpaceLeft;
     buf[n] = '.';
     buf[n + 1] = 0;
     return buf[0 .. n + 1 :0];
 }
 
-fn plateElem(r: Res) ?struct { name: []const u8, amount: f32 } {
+fn plateEffect(p: Plate, buf: []u8) ![:0]const u8 {
+    var stream = std.io.fixedBufferStream(buf);
+    const w = stream.writer();
+    var wards: usize = 0;
     inline for (@typeInfo(Res).@"struct".fields) |f| {
-        if (@field(r, f.name) != 0) return .{ .name = f.name, .amount = @field(r, f.name) };
+        if (@field(p.res, f.name) != 0) wards += 1;
     }
-    return null;
+    if (wards < 2) try w.writeAll("Worn: ");
+    const start = stream.pos;
+    if (p.a > 0) try w.print("{d} armour", .{p.a});
+    inline for (@typeInfo(Res).@"struct".fields) |f| {
+        const amount = @field(p.res, f.name);
+        if (amount != 0) {
+            if (stream.pos > start) try w.writeAll(", ");
+            try w.print("{d:.0}% " ++ f.name, .{amount});
+            if (wards == 1) try w.writeAll(" resistance");
+        }
+    }
+    if (p.rate) |r| {
+        if (stream.pos > start) try w.writeAll(", ");
+        try w.print("{s}{s} {d:.0}%", .{ ailWord(r.ail), if (wards < 2) @as([]const u8, " fills at") else "", r.k * 100 });
+    }
+    if (p.move != 1) {
+        if (stream.pos > start) try w.writeAll(", ");
+        try w.print("{s} {d:.0}%", .{ if (wards < 2) @as([]const u8, "walks at") else "walk", p.move * 100 });
+    }
+    if (wards == 0 and p.rate == null and p.move == 1) {
+        if (p.a == 0) try w.writeAll("0 armour");
+        try w.writeAll(" against physical damage");
+    }
+    return sentence(buf, stream.pos);
+}
+
+fn lobEffect(l: @FieldType(Use, "lob"), buf: []u8) ![:0]const u8 {
+    var stream = std.io.fixedBufferStream(buf);
+    const w = stream.writer();
+    const impact = l.dmg > 0 or l.fire > 0 or l.lightning > 0 or l.poise > 0;
+    const mixed = l.dose != null and impact;
+    if (!mixed) try w.writeAll(if (l.fire > 0 and l.lightning > 0) "Thrown: " else "Thrown at the reticle: ");
+    if (impact or l.dose == null) {
+        try w.print("{d:.0} {s}", .{ l.dmg, if (mixed) @as([]const u8, "phys") else "physical" });
+        const sep: []const u8 = if (mixed) ", " else " + ";
+        if (l.fire > 0) try w.print("{s}{d:.0} fire", .{ sep, l.fire });
+        if (l.lightning > 0) try w.print("{s}{d:.0} lightning", .{ sep, l.lightning });
+        try w.print(", {d:.0} poise", .{l.poise});
+    }
+    if (l.dose) |d| {
+        if (impact) try w.writeAll(". ");
+        try w.print("{d:.0} {s} in {d:.1}m", .{ d.amt, ailWord(d.ail), l.r });
+        if (!impact) try w.writeAll(". No damage");
+    }
+    return sentence(buf, stream.pos);
 }
 
 
@@ -796,22 +843,15 @@ pub fn effect(k: Kind, buf: []u8) [:0]const u8 {
                 if (a.reach == .ranged) @as([]const u8, "draw") else "swing",
             }) catch return "Held: its own weight and speed.").len;
             if (a.venom > 0) n += (std.fmt.bufPrint(buf[n..], ", +{d:.0} poison a hit", .{a.venom}) catch return "Held: a coated edge.").len;
-            return sentence(buf, n) orelse "Held: its own weight and speed.";
+            return sentence(buf, n) catch "Held: its own weight and speed.";
         },
-                // THE ROW PRINTS WHAT IT ACTUALLY CARRIES, NOT ALL FOUR COLUMNS: a clause per dial, because four dials is sixteen sentences to write out.
-        .plate => |p| {
-            const head = if (p.a > 0)
-                std.fmt.bufPrint(buf, "Worn: {d:.0} armour", .{p.a}) catch return "Worn: armour."
-            else
-                std.fmt.bufPrint(buf, "Worn:", .{}) catch return "Worn: a ward.";
-            var n = head.len;
-            if (plateElem(p.res)) |e| n += (std.fmt.bufPrint(buf[n..], "{s}{d:.0}% {s} resistance", .{ if (p.a > 0) @as([]const u8, ", ") else " ", e.amount, e.name }) catch return "Worn: armour and a ward.").len;
-            if (p.rate) |r| n += (std.fmt.bufPrint(buf[n..], "{s}{s} fills at {d:.0}%", .{ if (n > head.len or p.a > 0) @as([]const u8, ", ") else " ", ailWord(r.ail), r.k * 100 }) catch return "Worn: armour and a ward.").len;
-            if (p.move != 1) n += (std.fmt.bufPrint(buf[n..], ", walks at {d:.0}%", .{p.move * 100}) catch return "Worn: armour and a ward.").len;
-            if (n == head.len) n += (std.fmt.bufPrint(buf[n..], " against physical damage", .{}) catch return "Worn: armour.").len;
-            return sentence(buf, n) orelse "Worn: armour.";
-        },
+        .plate => |p| return plateEffect(p, buf) catch "Worn: armour and a ward.",
         .charm => |c| {
+            if ((c.spiritFp != 1 or c.fpFrac > 0) and (c.leech > 0 or c.hpFrac > 0)) {
+                return std.fmt.bufPrintZ(buf, "{d:.1} HP per hit, -{d:.0}% max HP, spirit costs {d:.0}% FP, -{d:.0}% max FP.", .{
+                    c.leech, c.hpFrac * 100, c.spiritFp * 100, c.fpFrac * 100,
+                }) catch "Worn: a bargain.";
+            }
             if (c.spiritFp != 1 or c.fpFrac > 0) return std.fmt.bufPrintZ(buf, "Worn: a spirit costs {d:.0}% focus, -{d:.0}% max focus.", .{
                 c.spiritFp * 100,
                 c.fpFrac * 100,
@@ -830,16 +870,7 @@ pub fn effect(k: Kind, buf: []u8) [:0]const u8 {
     return switch (use(k)) {
         .none => NO_USE_LINE,
         .regen => |r| std.fmt.bufPrintZ(buf, "Heals {d:.0}% of max HP over {d:.0}s.", .{ r.frac * 100, r.secs }) catch "Heals over time.",
-        .lob => |l| if (l.dose) |d| std.fmt.bufPrintZ(buf, "Thrown at the reticle: bursts for {d:.0} {s} on everything inside {d:.1}m. No damage.", .{
-            d.amt,
-            ailWord(d.ail),
-            l.r,
-        }) catch "Thrown to fill a meter." else std.fmt.bufPrintZ(buf, "Thrown at the reticle: {d:.0} physical + {d:.0} {s}, {d:.0} poise.", .{
-            l.dmg,
-            l.fire + l.lightning,
-            if (l.lightning > 0) @as([]const u8, "lightning") else "fire",
-            l.poise,
-        }) catch "Thrown for damage.",
+        .lob => |l| lobEffect(l, buf) catch "A thrown item.",
         .ward => |w| std.fmt.bufPrintZ(buf, "+{d:.0}% {s} resistance for {d:.0}s. Refreshes, never stacks.", .{ w.amount, @tagName(w.elem), w.secs }) catch "Wards off an element.",
         .wind => |w| std.fmt.bufPrintZ(buf, "Gives back {d:.0}% of stamina at once, and lets the winded lockout go.", .{w.share * 100}) catch "Gives stamina back.",
         .grease => |gr| std.fmt.bufPrintZ(buf, "Sword hangs +{d:.0}% of its blow as {s} for {d:.0}s. Refreshes, never stacks.", .{ gr.frac * 100, @tagName(gr.elem), gr.secs }) catch "Coats the blade.",
@@ -992,6 +1023,43 @@ test "EVERY KIND SAYS WHAT IT DOES, and a kind with a dose says it in NUMBERS" {
             try std.testing.expect(!std.mem.eql(u8, s, NO_USE_LINE));
         }
     }
+}
+
+test "the card reports simultaneous effects on a tuned row" {
+    var buf: [EFFECT_BUF]u8 = undefined;
+    const helm = &LIVE[@intFromEnum(Kind.sporecrown)].equip.plate;
+    const old_helm = helm.*;
+    defer helm.* = old_helm;
+    helm.res = .{ .fire = 72, .cold = 73, .lightning = 74, .chaos = 75 };
+    helm.a = 5.5;
+    helm.move = 1.5;
+    helm.rate.?.k = 2;
+    try std.testing.expectEqualStrings("5.5 armour, 72% fire, 73% cold, 74% lightning, 75% chaos, poison 200%, walk 150%.", effect(.sporecrown, &buf));
+
+    const ring = &LIVE[@intFromEnum(Kind.leech_signet)].equip.charm;
+    const old_ring = ring.*;
+    defer ring.* = old_ring;
+    ring.spiritFp = 0.7;
+    ring.fpFrac = 0.1;
+    try std.testing.expectEqualStrings("2.0 HP per hit, -6% max HP, spirit costs 70% FP, -10% max FP.", effect(.leech_signet, &buf));
+}
+
+test "a tuned throw distinguishes the impact's two elements from the burst" {
+    var buf: [EFFECT_BUF]u8 = undefined;
+    const powder = &LIVE[@intFromEnum(Kind.madcap_powder)].use.lob;
+    const old = powder.*;
+    defer powder.* = old;
+    try std.testing.expect(std.mem.indexOf(u8, effect(.madcap_powder, &buf), "No damage") != null);
+    powder.dmg = 200;
+    powder.fire = 130;
+    powder.lightning = 120;
+    powder.poise = 110;
+    try std.testing.expectEqualStrings("200 phys, 130 fire, 120 lightning, 110 poise. 100 confusion in 3.4m.", effect(.madcap_powder, &buf));
+    const candle = &LIVE[@intFromEnum(Kind.ember_candle)].use.lob;
+    const old_candle = candle.*;
+    defer candle.* = old_candle;
+    candle.lightning = 8;
+    try std.testing.expectEqualStrings("Thrown: 8 physical + 22 fire + 8 lightning, 12 poise.", effect(.ember_candle, &buf));
 }
 
 test "a tag round-trips, and a bad one is rejected rather than guessed" {

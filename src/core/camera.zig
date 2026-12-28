@@ -207,11 +207,15 @@ pub const CamRig = struct {
         const shortest = c.boomFloor();
         const want = c.boom();
         const g0 = world.at(target.x, target.z);
-        var free = shortest;
+        var free: f32 = 0;
         var stop: ?f32 = null;
-        var d = shortest;
+        var d: f32 = 0;
         while (d < want) {
-            d = mathx.minF(d + GROUND_PROBE, want);
+            d = mathx.minF(d + GROUND_PROBE, if (d < shortest) shortest else want);
+            if (d <= shortest and !world.wall(mathx.addV(target, mathx.scaleV(back, d)))) {
+                free = d;
+                continue;
+            }
             if (clearAt(target, back, d, g0, world)) {
                 free = d;
             } else {
@@ -226,7 +230,7 @@ pub const CamRig = struct {
                 const mid = (lo + hi) * 0.5;
                 if (clearAt(target, back, mid, g0, world)) lo = mid else hi = mid;
             }
-            free = lo;
+            free = @max(lo, 0.001);
         }
         if (c.eased < 0 or free <= c.eased) {
             c.eased = free;
@@ -367,6 +371,18 @@ test "MASONRY PULLS THE EYE IN — the boom stops at the near face of a wall it 
     var over = CamRig{ .cam = undefined, .yaw = 0, .pitch = 0.9, .dist = MAX_DIST };
     over.followRoofed(v3(0, 1.4, 0), world, 1.0 / 60.0);
     try std.testing.expect(boomOf(over) > MAX_DIST - 0.1);
+}
+
+test "opaque walls inside minimum zoom stop the eye also while aiming" {
+    for ([_]f32{ 0, 1 }) |aim| {
+        for ([_]f32{ -0.45, -0.12 }) |face| {
+            const world = Probe{ .ground = flatGround, .box = .{ .x0 = -6, .x1 = 6, .z0 = -0.95, .z1 = face, .top = 4 } };
+            var rig = CamRig{ .cam = undefined, .yaw = 0, .pitch = 0, .dist = MIN_DIST, .aimB = aim };
+            rig.followRoofed(v3(0, 1.4, 0), world, 1.0 / 60.0);
+            try std.testing.expectApproxEqAbs(face, rig.cam.position.z, 0.008);
+            try std.testing.expect(rig.cam.position.z > face and boomOf(rig) > 0);
+        }
+    }
 }
 
 test "WHAT THE MARCH COSTS A FRAME — the floor is sampled once a rung, plus the halvings" {

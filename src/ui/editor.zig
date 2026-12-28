@@ -1365,9 +1365,8 @@ pub const Editor = struct {
     }
 
     fn setPath(self: *Editor, p: []const u8) void {
-        const n = @min(p.len, self.path.len - 1);
+        const n = @min(p.len, self.path.len);
         @memcpy(self.path[0..n], p[0..n]);
-        self.path[n] = 0;
         self.pathLen = n;
     }
 
@@ -1544,7 +1543,18 @@ pub const Editor = struct {
             return;
         }
         self.caveReach = caves.reachOut(env.caveFields(), env, &reachMark, &reachQueue);
-        var n: usize = 0;
+        self.nOrphanOps = 0;
+        const f = caves.pointFields(m);
+        for (m.ops[0..m.nops], 0..) |*o, i| {
+            if (!(o.under and !caves.sampleAt(f, o.x, o.z).hollow())) continue;
+            if (self.nOrphanOps < self.orphanOps.len) self.orphanOps[self.nOrphanOps] = @intCast(i);
+            self.nOrphanOps += 1;
+        }
+        self.surveyUnits(m);
+    }
+
+    fn surveyUnits(self: *Editor, m: *const wf.Map) void {
+        var n = self.nOrphanOps;
         const f = caves.pointFields(m);
         if (m.start.under and !caves.sampleAt(f, m.start.x, m.start.z).hollow()) n += 1;
         for (m.foes[0..m.nfoes]) |x| {
@@ -1552,16 +1562,6 @@ pub const Editor = struct {
         }
         for (m.npcs[0..m.nnpcs]) |x| {
             if (x.under and !caves.sampleAt(f, x.x, x.z).hollow()) n += 1;
-        }
-        // THE OPS ARE KEPT, NOT JUST COUNTED: `drawOrphans` re-asked this cave sample of all 17,168 ops every frame to find the handful that answer yes.
-        self.nOrphanOps = 0;
-        for (m.ops[0..m.nops], 0..) |*o, i| {
-            if (!(o.under and !caves.sampleAt(f, o.x, o.z).hollow())) continue;
-            n += 1;
-            if (self.nOrphanOps < MAX_ORPHAN_MARKS) {
-                self.orphanOps[self.nOrphanOps] = @intCast(i);
-                self.nOrphanOps += 1;
-            }
         }
         self.caveOrphans = n;
     }
@@ -2063,6 +2063,15 @@ pub const Editor = struct {
         self.resolveCursor();
     }
 
+    fn resumeWorld(self: *Editor, m: *wf.Map, action: Action) Action {
+        wf.prepareDialogs(m) catch |err| {
+            self.sayFmt("Cannot prepare NPC conversations ({s})", .{@errorName(err)});
+            return .none;
+        };
+        if (action == .leave) self.dirty = false;
+        return action;
+    }
+
     pub fn update(self: *Editor, m: *wf.Map, env: *envmod.Env, day: *daynight.Clock, dt: f32) Action {
         self.world = env;
         self.hasCave = env.caveAny;
@@ -2103,7 +2112,7 @@ pub const Editor = struct {
         if (self.pending == .leave or self.pending == .quit) {
             const p = self.pending;
             self.pending = .none;
-            return if (p == .quit) .quit else .leave;
+            return if (p == .quit) .quit else self.resumeWorld(m, .leave);
         }
 
         if (ctrl and rl.isKeyPressed(.s)) {
@@ -2218,7 +2227,7 @@ pub const Editor = struct {
             self.request(.leave);
             return .none;
         }
-        if (rl.isKeyPressed(.f5)) return .playtest;
+        if (rl.isKeyPressed(.f5)) return self.resumeWorld(m, .playtest);
         const askedSpar = self.sparWanted;
         self.sparWanted = false;
         if (rl.isKeyPressed(.f6) or askedSpar) {
@@ -3973,6 +3982,11 @@ pub const Editor = struct {
         return v3(sx / nf, 0, sz / nf);
     }
 
+    fn finishMarkedEdit(self: *Editor, m: *wf.Map, env: *envmod.Env) void {
+        if (self.layer != .units or self.rebuildDue) return self.rebuild(m, env);
+        if (env.caveAny) self.surveyUnits(m);
+    }
+
     fn moveMarked(self: *Editor, m: *wf.Map, env: *envmod.Env, dx: f32, dz: f32) void {
         if (self.nMarked == 0 or (dx == 0 and dz == 0)) return;
         self.bank(m);
@@ -3999,7 +4013,7 @@ pub const Editor = struct {
         }
         // A body is placed off `mapGen`, which `rebuild` does not touch: moved without this it stands where it was.
         if (folk) self.touchFolk();
-        self.rebuild(m, env);
+        self.finishMarkedEdit(m, env);
         self.sayFmt("moved {d} by ({d:.1}, {d:.1})", .{ self.nMarked, dx, dz });
     }
 
@@ -4067,7 +4081,7 @@ pub const Editor = struct {
         }
         self.bank(m);
         self.nMarked = 0;
-        var seed = self.freshSeed(m);
+        var seed = if (nOps > 0) self.freshSeed(m) else 0;
         var landed: usize = 0;
         var detached: usize = 0;
         var textFull = false;
@@ -4132,7 +4146,7 @@ pub const Editor = struct {
             m.nfoes += 1;
             landed += 1;
         }
-        self.rebuild(m, env);
+        self.finishMarkedEdit(m, env);
         const want = nOps + nFoes + nNpcs;
         if (textFull) {
             self.sayFmt("pasted {d} of {d} - the map's text arena is full", .{ landed, want });
@@ -4177,7 +4191,7 @@ pub const Editor = struct {
         }
         if (folk) self.touchFolk();
         self.dropSelection();
-        self.rebuild(m, env);
+        self.finishMarkedEdit(m, env);
         if (broke > 0) {
             self.sayFmt("deleted {d}; {d} `near` condition(s) now never", .{ removed, broke });
         } else {
@@ -4650,7 +4664,7 @@ pub const Editor = struct {
         for (m.npcs[0..m.nnpcs]) |nn| {
             if (self.orphaned(m, nn.under, nn.x, nn.z)) rl.drawCubeWires(liftAt(nn.x, nn.z, y + MARK_BOX_H * 0.5), MARK_BOX_W, MARK_BOX_H, MARK_BOX_W, GONE);
         }
-        for (self.orphanOps[0..self.nOrphanOps]) |oi| {
+        for (self.orphanOps[0..@min(self.nOrphanOps, self.orphanOps.len)]) |oi| {
             const i: usize = oi;
             if (i >= m.nops) continue;
             const p = opAnchorAt(m, i);
@@ -4970,9 +4984,13 @@ const RING_ARC: f32 = 2.5;
 const RING_SEG_MIN: i32 = 12;
 const RING_SEG_MAX: i32 = 48;
 
+fn ringSegments(r: f32) i32 {
+    const want = @round(std.math.tau * @max(r, 0) / RING_ARC);
+    return @intFromFloat(mathx.clampF(want, @floatFromInt(RING_SEG_MIN), @floatFromInt(RING_SEG_MAX)));
+}
+
 fn ringXZ(cx: f32, cz: f32, r: f32, y: f32, col: rl.Color) void {
-    const want: i32 = @intFromFloat(@round(std.math.tau * @max(r, 0) / RING_ARC));
-    ringSeg(cx, cz, r, y, col, std.math.clamp(want, RING_SEG_MIN, RING_SEG_MAX));
+    ringSeg(cx, cz, r, y, col, ringSegments(r));
 }
 
 fn ringSeg(cx: f32, cz: f32, r: f32, y: f32, col: rl.Color, seg: i32) void {
@@ -5994,7 +6012,7 @@ fn drawProperties(ed: *Editor, m: *wf.Map, env: *envmod.Env, ctx: *ui.Ctx, sw: i
                 {
                     const shown = @min(m.ndialogs, MAX_SLOT_ROWS);
                     var labels: [MAX_SLOT_ROWS + 1][:0]const u8 = undefined;
-                    labels[0] = "(nothing)";
+                    labels[0] = "(default)";
                     for (0..shown) |di| {
                         const lbl = m.dialogs[di].label();
                         const cap = @min(lbl.len, wf.ID_CAP - 1);
@@ -6689,7 +6707,7 @@ fn drawModal(ed: *Editor, m: *wf.Map, env: *envmod.Env, scene: *gfx.Scene, day: 
             if (ui.button(ctx, ui.rect(box.x + 154, by, 120, DLG_BTN_H), "Discard", hud.MONO, false, "Throw the edits away and go on")) {
                 const what = ed.pending;
                 // Open and New only raise a dialog, and `adopt` owns `dirty` once a map is taken; cancelled, the edits are still his.
-                if (what == .leave or what == .quit) ed.dirty = false;
+                if (what == .quit) ed.dirty = false;
                 ed.modal = .none;
                 ed.commitPending(what);
                 return;
@@ -8734,7 +8752,10 @@ test "THE UNITS MARQUEE TAKES BOTH KINDS — a body that talks was marked by not
     ed.marqueeSelect(m, env, v3(-10, 0, -10), v3(10, 0, 10));
     try std.testing.expectEqual(@as(usize, 2), ed.nMarked);
 
+    const gen = ed.mapGen;
+    const mini = ed.miniGen;
     ed.moveMarked(m, env, 5, 3);
+    try std.testing.expect(ed.mapGen != gen and ed.miniGen != mini);
     try std.testing.expectApproxEqAbs(@as(f32, 7), m.foes[0].x, 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 3), m.npcs[0].x, 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 3), m.npcs[0].z, 1e-4);
@@ -8754,6 +8775,39 @@ test "THE UNITS MARQUEE TAKES BOTH KINDS — a body that talks was marked by not
     ed.deleteMarked(m, env, .free);
     try std.testing.expectEqual(@as(usize, 0), m.nnpcs);
     try std.testing.expectEqual(@as(usize, 0), m.nfoes);
+    try std.testing.expect(!env.waterReady);
+}
+
+test "unit edits refresh cave orphans and still flush pending prop edits" {
+    undoReset();
+    const alloc = std.testing.allocator;
+    const m = try alloc.create(wf.Map);
+    defer alloc.destroy(m);
+    const env = try testEnv(alloc);
+    defer alloc.destroy(env);
+    m.blank("pending");
+    m.foes[0] = .{ .kind = .toad, .x = 20, .under = true };
+    m.nfoes = 1;
+    _ = try m.add(.{ .op = .at, .kind = .pillar, .x = 20, .under = true });
+    var span: [4]usize = undefined;
+    _ = caves.carve(caves.gridsOf(m), .{ .px = 0, .pz = 0, .r = 6, .floor = -2, .roof = 1 }, &span);
+    env.adoptHeight(m);
+    env.adoptCave(m);
+    var ed = Editor{ .layer = .units, .under = true };
+    ed.surveyCaves(m, env);
+    try std.testing.expectEqual(@as(usize, 2), ed.caveOrphans);
+    ed.mark(0);
+    const mini = ed.miniGen;
+    ed.moveMarked(m, env, -20, 0);
+    try std.testing.expectEqual(@as(usize, 1), ed.caveOrphans);
+    try std.testing.expect(m.foes[0].under and ed.miniGen != mini and !env.waterReady);
+
+    @memset(&m.caveCov, 0);
+    ed.requestRebuild();
+    ed.deleteMarked(m, env, .free);
+    try std.testing.expect(!ed.rebuildDue and env.waterReady);
+    try std.testing.expectEqual(@as(usize, 1), env.propCount());
+    try std.testing.expectEqual(@as(usize, 0), ed.caveOrphans);
 }
 
 test "a maximum authored seed leaves a fresh run for a full clipboard" {
@@ -9145,7 +9199,7 @@ test "SAVE AS RENAMES THE MAP BEFORE IT WRITES — the file's own `name:` and th
 test "A FRESH EDITOR OPENS ON THE MAP THAT BOOTED — Save writes back to the file the world came from, not to the shipped one" {
     const other = wf.DIR ++ "/test_spar" ++ wf.EXT;
     wf.setStartMap(other);
-    defer wf.setStartMap(wf.START_MAP);
+    defer wf.setStartMap(null);
 
     var ed = Editor{};
     ed.enter(mathx.zero3);
@@ -9155,6 +9209,9 @@ test "A FRESH EDITOR OPENS ON THE MAP THAT BOOTED — Save writes back to the fi
     wf.setStartMap(wf.START_MAP);
     shipped.enter(mathx.zero3);
     try std.testing.expectEqualStrings(wf.START_MAP, shipped.curPath());
+    const longest = wf.DIR ++ "/" ++ "x" ** (wf.PATH_CAP - wf.DIR.len - 1 - wf.EXT.len) ++ wf.EXT;
+    shipped.adoptPath(longest);
+    try std.testing.expectEqualStrings(longest, shipped.curPath());
 }
 
 test "THE CURSOR IS MARCHED ONCE A DRAW, AND A DRAW WITH NO RESOLVE BEHIND IT STILL MARCHES" {
@@ -9367,6 +9424,49 @@ test "WHAT THE EMPTY-CONTAINER COUNT COSTS A FRAME — the button's label is a w
         m.nops, raw, raw / 16700.0 * 100.0, held,
     });
     try std.testing.expect(held < raw);
+}
+
+test "editor rings clamp segment counts before converting authored radii" {
+    try std.testing.expectEqual(RING_SEG_MIN, ringSegments(0));
+    try std.testing.expectEqual(@as(i32, 25), ringSegments(10));
+    try std.testing.expectEqual(RING_SEG_MAX, ringSegments(1e10));
+}
+
+test "F5 and leaving the editor resolve default conversations without losing failed edits" {
+    const m = try wf.testMap(std.testing.allocator, wf.TEST_HEAD ++
+        \\npc: wanderer 0 0 0 1 0 dlg=first
+        \\dlg: first
+        \\  node: root
+        \\  say: Hello
+        \\
+    );
+    defer std.testing.allocator.destroy(m);
+    var ed = Editor{ .dirty = true };
+    m.npcs[1] = .{ .kind = .merchant };
+    m.npcs[2] = .{ .kind = .smith };
+    m.nnpcs = 3;
+    const n = m.ndialogs;
+    @memset(m.dialogs[n .. wf.MAX_DIALOGS - 1], .{});
+    m.ndialogs = wf.MAX_DIALOGS - 1;
+    const text = m.ndtext;
+    for ([_]Action{ .playtest, .leave }) |action| {
+        try std.testing.expectEqual(Action.none, ed.resumeWorld(m, action));
+        try std.testing.expect(ed.dirty);
+        try std.testing.expectEqual(wf.NO_DIALOG, m.npcs[1].dlg);
+        try std.testing.expectEqual(wf.MAX_DIALOGS - 1, m.ndialogs);
+        try std.testing.expectEqual(text, m.ndtext);
+    }
+    m.ndialogs = n;
+    try std.testing.expectEqual(Action.playtest, ed.resumeWorld(m, .playtest));
+    try std.testing.expect(ed.dirty);
+    try std.testing.expectEqual(@as(u16, 0), m.npcs[0].dlg);
+    try std.testing.expectEqual(wf.Does.shop, wf.readTalk(m, m.npcs[1].dlg).?.rows[0].does);
+    try std.testing.expectEqual(wf.Does.smithy, wf.readTalk(m, m.npcs[2].dlg).?.rows[0].does);
+    m.npcs[1].dlg = wf.NO_DIALOG;
+    try std.testing.expectEqual(Action.leave, ed.resumeWorld(m, .leave));
+    try std.testing.expect(!ed.dirty);
+    try std.testing.expectEqual(n + 2, m.ndialogs);
+    try std.testing.expect(m.npcs[1].dlg != wf.NO_DIALOG);
 }
 
 test "a quit with edits stops at the prompt; a clean one goes straight through" {

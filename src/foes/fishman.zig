@@ -75,8 +75,7 @@ fn rollEase(u: f32) f32 {
     return 1.0 - k * k;
 }
 
-/// DEGREES THE POINT LEADS FORWARD OF PLUMB, MEASURED ON THIS FILE'S OWN CARRY TEST — never reasoned from the matrix convention (AGENTS.md). Swept in 30-degree steps: 0 -> lead 0.99 pitch 7, 60 -> 0.40/63, 180 -> -0.99/-7, 300 -> 0.59/-50. 350 is that sweep's couched corner.
-const TRIDENT_TILT: f32 = 350.0;
+const TRIDENT_YAW: f32 = 30;
 
 const SCALE = rgba(23, 51, 46, 255);
 const SCALE_LT = rgba(78, 96, 82, 255);
@@ -264,6 +263,7 @@ pub const Net = struct {
 pub const Model = struct {
     bone: [N]rl.Mesh,
     head: [SPEC.len]rl.Mesh,
+    fan: [SPEC.len][2]rl.Mesh,
     hand: [SPEC.len]rl.Mesh,
     hips: [SPEC.len]rl.Mesh,
     trunk: [SPEC.len]rl.Mesh,
@@ -272,6 +272,8 @@ pub const Model = struct {
 
     pub fn init(shader: rl.Shader) Model {
         const head = [SPEC.len]rl.Mesh{ headMesh(.spearman), headMesh(.netter), headMesh(.shaman) };
+        var fan: [SPEC.len][2]rl.Mesh = undefined;
+        for (&fan, SPEC) |*pair, row| pair.* = .{ fanMesh(row.role, 1), fanMesh(row.role, -1) };
         const hand = [SPEC.len]rl.Mesh{ tridentMesh(), netBundleMesh(), rattleMesh() };
         const hips = [SPEC.len]rl.Mesh{ pelvisMesh(.spearman), pelvisMesh(.netter), pelvisMesh(.shaman) };
         const trunk = [SPEC.len]rl.Mesh{ lumbarMesh(.spearman), lumbarMesh(.netter), lumbarMesh(.shaman) };
@@ -281,6 +283,7 @@ pub const Model = struct {
         return .{
             .bone = bone,
             .head = head,
+            .fan = fan,
             .hand = hand,
             .hips = hips,
             .trunk = trunk,
@@ -295,9 +298,14 @@ pub const Model = struct {
         const r = @intFromEnum(f.role);
         for (0..SKULL) |i| {
             const m = if (i == ROOT) self.hips[r] else if (i == SPINE) self.trunk[r] else self.bone[i];
-            rl.drawMesh(m, self.mat, f.xf[i]);
+            const xf = if (i == ROOT and f.role == .shaman)
+                foe.floorDrape(f.xf[i], f.pos.y + foe.rigSink(foe.SINK_HUMANOID, f.rigSize(), f.fade), 0.328 * H, 0.23 * H)
+            else
+                f.xf[i];
+            rl.drawMesh(m, self.mat, xf);
         }
         rl.drawMesh(self.head[r], self.mat, f.xf[SKULL]);
+        for (self.fan[r], f.fanXf) |m, xf| rl.drawMesh(m, self.mat, xf);
         for (SKULL + 1..HELD) |i| rl.drawMesh(self.bone[i], self.mat, f.xf[i]);
         if (!(f.role == .netter and f.net.live)) rl.drawMesh(self.hand[r], self.mat, f.xf[HELD]);
         if (f.net.live) rl.drawMesh(self.net, self.mat, f.netMat());
@@ -361,6 +369,7 @@ pub const Fishman = struct {
     wade: foe.Wade = .{},
 
     xf: [N]rl.Matrix = undefined,
+    fanXf: [2]rl.Matrix = undefined,
     rest: [N]rl.Vector3 = REST,
 
     pub fn spawn(home: rl.Vector3, faceYaw: f32, scale: f32, seed: f32) Fishman {
@@ -738,7 +747,9 @@ pub const Fishman = struct {
         const dead = self.state == .dead;
         const dk = foe.deathK(dead, self.t, DEATH_DUR, 0.5);
         const stun = self.motion.reaction;
-        const m = self.moving * (1.0 - dk);
+        const progress = if (self.state == .roll) self.t / ROLL_DUR else 0;
+        const tuck = mathx.pulse(progress, 0, 0.19, 0.70, 1);
+        const m = self.moving * (1.0 - dk) * (1 - tuck);
         const pel = heromod.pelvisChannels(self.phase, m, self.fwdB, self.latB, A_PROT);
         const act = self.motion.body;
 
@@ -761,9 +772,11 @@ pub const Fishman = struct {
         if (!dead) {
             heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
-            heromod.deadLegs(&wx, self.rest, dk);
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink, self.facing, dk);
         }
-        self.poseUpper(&wx, waist, act, stun, dk, pel.prot, lumber, gulp);
+        self.poseUpper(&wx, waist + 51 * tuck, act, stun, dk, pel.prot, lumber, gulp, tuck);
+        if (dead and self.role == .netter)
+            wx[HELD] = foe.restOnFloor(wx[HELD], mathx.zero3, v3(0, -0.35 * H, 0), self.pos.y + sink + 0.052 * H * fs);
         heromod.deflectUpper(&wx, self.deflect.spring.v, self.facing, false);
         if (self.role == .spearman and fs > 0.0001) {
             const held = wx[HELD];
@@ -771,62 +784,114 @@ pub const Fishman = struct {
             const target = foe.markOn(held, v3(0, 0.14 * H, 0));
             const down = mathx.subV(foe.markOn(held, v3(0, -1, 0)), origin);
             const palm = mathx.subV(foe.markOn(held, v3(0, 0, 1)), origin);
-            const hint = foe.markOn(ry(mathx.degrees(self.facing)), v3(1, -0.3, -0.2));
-            const right = foe.markOn(wx[WRR], mathx.zero3);
-            const rightDown = mathx.subV(foe.markOn(wx[WRR], v3(0, -1, 0)), right);
-            const rightPalm = mathx.subV(foe.markOn(wx[WRR], v3(0, 0, 1)), right);
+            const hint = foe.markOn(ry(facingDeg), v3(1, -0.3, -0.2));
+            const rearHint = foe.markOn(ry(facingDeg), v3(-0.45, -1, -0.55));
             const shoulders = [2]rl.Vector3{ foe.markOn(wx[SHR], mathx.zero3), foe.markOn(wx[SHL], mathx.zero3) };
             const low = @min(foe.markOn(held, v3(0, -0.60 * H, 0)).y, foe.markOn(held, v3(0, 0.50 * H, 0)).y);
-            const shift = heromod.gripShift(.{ right, target }, shoulders, @abs(heromod.SEG_UPARM - heromod.SEG_FOREARM) * H * fs + 0.002,
+            const shift = heromod.gripShift(.{ origin, target }, shoulders, @abs(heromod.SEG_UPARM - heromod.SEG_FOREARM) * H * fs + 0.002,
                 (heromod.SEG_UPARM + heromod.SEG_FOREARM) * H * fs * 0.985, if (dead) -std.math.inf(f32) else self.pos.y + 0.035 - low);
-            heromod.armTo(&wx, self.rest, SHR, ELR, WRR, mathx.addV(right, shift), mathx.scaleV(hint, -1), rightDown, rightPalm);
+            heromod.armTo(&wx, self.rest, SHR, ELR, WRR, mathx.addV(origin, shift), rearHint, down, palm);
             heromod.armTo(&wx, self.rest, SHL, ELL, WRL, mathx.addV(target, shift), hint, down, palm);
             wx[HELD] = mul(held, tr(shift.x, shift.y, shift.z));
         }
+        if (tuck > 0) self.tumble(&wx, progress, tuck, fs);
         self.xf = wx;
+        const flare = 28 * self.motion.load + 12 * self.motion.drive + 14 * stun;
+        for ([_]f32{ 1, -1 }, 0..) |side, i| {
+            const pulse = mathx.sinf(self.elapsed * 2.6 + self.seed * std.math.tau + side * 0.37);
+            const fold = 28 * tuck + 24 * dk - (flare + 6 * pulse) * (1 - dk) * (1 - tuck);
+            const close = 1 - 0.64 * tuck;
+            self.fanXf[i] = mathx.placeAt(fanRoot(side), mul3(scaleM(close, close, close), rx(-0.45 * fold), ry(side * fold)), wx[SKULL]);
+        }
     }
 
-    fn poseUpper(self: *Fishman, wx: *[N]rl.Matrix, waist: f32, act: f32, stun: f32, dk: f32, prot: f32, lumber: f32, gulp: f32) void {
+    fn tumble(self: *const Fishman, wx: *[N]rl.Matrix, u: f32, tuck: f32, fs: f32) void {
+        const turn = mathx.wrapPi(mathx.headingXZ(self.rollDir) + std.math.pi - self.facing);
+        const lead: f32 = if (turn < 0) 1 else -1;
+        inline for (.{ HIPL, HIPR }, .{ KNEEL, KNEER }, .{ ANKL, ANKR }, .{ 1.0, -1.0 }) |hip, knee, ankle, side| {
+            var parent = wx[ROOT];
+            const thigh = mul(rx(-(109 + 8 * side * lead)), rz(8 * side));
+            for ([_]usize{ hip, knee, ankle }, [_]rl.Matrix{ thigh, rx(135), rx(-24) }) |joint, curled| {
+                const gait = wx[joint];
+                const local = if (tuck >= 1) curled else blk: {
+                    const from = rl.math.quaternionFromMatrix(mul(gait, rl.math.matrixInvert(parent)));
+                    const to = rl.math.quaternionFromMatrix(curled);
+                    break :blk rl.math.quaternionToMatrix(rl.math.quaternionSlerp(from, to, tuck));
+                };
+                setLocal(wx, joint, self.rest, local);
+                parent = gait;
+            }
+        }
+        const spin = -360 * mathx.smoothstep(0.075, 0.813, u);
+        const frame = mul3(ry(-mathx.degrees(self.facing)), rx(spin), ry(mathx.degrees(self.facing + turn * tuck)));
+        const pivot = foe.markOn(wx[ROOT], v3(0, 0, 0.122 * H * tuck));
+        const rotation = mul3(tr(-pivot.x, -pivot.y, -pivot.z), frame, tr(pivot.x, pivot.y, pivot.z));
+        for (wx) |*joint| joint.* = mul(joint.*, rotation);
+        const h = H * fs;
+        var low = wx[ROOT].m13 - 0.088 * h;
+        for ([_]usize{ SPINE, CHEST, SKULL, ELL, ELR, WRL, WRR, KNEEL, KNEER, ANKL, ANKR }, [_]f32{ 0.082, 0.084, 0.10, 0.035, 0.035, 0.052, 0.052, 0.04, 0.04, 0.03, 0.03 }) |b, radius|
+            low = @min(low, wx[b].m13 - radius * h);
+        low = @min(low, foe.markOn(wx[CHEST], v3(0, 0.04 * H, 0)).y - 0.09 * h);
+        for ([_]usize{ ANKL, ANKR }, [_]f32{ 1, -1 }) |b, side| {
+            for ([_]f32{ 0, 0.5, 1 }) |k| low = @min(low, foe.markOn(wx[ROOT], hipFinTip(side, k, 1)).y - 0.002 * h);
+            for ([_]f32{ -1, 0, 1 }) |toe| low = @min(low, foe.markOn(wx[b], toeTip(side, toe)).y - 0.012 * h);
+            low = @min(low, foe.markOn(wx[b], v3(0, 0, -0.046 * H)).y - 0.003 * h);
+        }
+        if (self.role == .spearman) {
+            low = @min(low, foe.markOn(wx[HELD], v3(0, -0.60 * H, 0)).y - 0.012 * h, foe.markOn(wx[HELD], v3(0, 0.50 * H, 0)).y - 0.05 * h);
+        } else if (!self.net.live) {
+            wx[HELD] = foe.restOnFloor(wx[HELD], mathx.zero3, v3(0, -0.35 * H, 0), low + 0.067 * h);
+        }
+        for (wx) |*joint| joint.m13 += self.pos.y - low;
+    }
+
+    fn poseUpper(self: *Fishman, wx: *[N]rl.Matrix, waist: f32, act: f32, stun: f32, dk: f32, prot: f32, lumber: f32, gulp: f32, tuck: f32) void {
         const rest = self.rest;
         const m = self.moving * (1.0 - dk);
         const wonk = (self.seed - 0.5) * 5.0;
         const nod = 1.6 * mathx.cosf(2.0 * std.math.tau * self.phase) * m;
+        const headTilt: f32 = switch (self.role) {
+            .spearman => -4.5,
+            .netter => 6.0,
+            .shaman => 9.0,
+        };
         const twist: f32 = switch (self.role) {
-            .spearman => 22.0 * act,
+            .spearman => -16.0 * act,
             .netter => 30.0 * act,
             else => 0,
         };
 
         setLocal(wx, SPINE, rest, mul3(rx(waist * 0.42 + nod), ry(-0.3 * prot + twist * 0.45), rz(wonk * 0.5 - 0.3 * lumber)));
         setLocal(wx, CHEST, rest, mul3(rx(waist * 0.58 + nod * 0.6 + 1.4 * gulp), ry(-0.45 * prot + twist * 0.55), rz(-wonk * 0.3 - 0.2 * lumber)));
-        setLocal(wx, NECK, rest, rx(-8.0 * act + 6.0 * dk - 5.0 * stun));
+        setLocal(wx, NECK, rest, rx(-8.0 * act + 6.0 * dk - 5.0 * stun + 31 * tuck));
         setLocal(wx, SKULL, rest, mul3(
             rx(-12.0 * act + 12.0 * dk - 22.0 * stun + 2.0 * gulp - (if (self.state == .rite) 26.0 * self.motion.drive else 0)),
             ry(-0.4 * prot - twist * 0.2 + (1 - dk) * (1 - act) * 8 * art.glance(self.elapsed * 0.96, self.seed)),
-            rz(wonk),
+            rz(wonk + headTilt * (1 - dk) * (1 - act) * art.glance(self.elapsed * 0.96 - 0.24, self.seed)),
         ));
 
         const armStun = -44.0 * stun;
         const swing = -11.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
         switch (self.role) {
             .spearman => {
-                const drive = 42.0 * self.motion.drive;
-                const haul = 12.0 * self.motion.load;
-                setLocal(wx, SHR, rest, mul3(rx(-40.0 + haul - drive * 0.5 + armStun - 18.0 * dk), ry(0), rz(-16.0)));
-                setLocal(wx, ELR, rest, rx(-(66.0 - 44.0 * self.motion.drive)));
-                setLocal(wx, WRR, rest, rz(-6.0));
-                setLocal(wx, SHL, rest, mul3(rx(-58.0 + haul - drive * 0.7 + armStun - 18.0 * dk), ry(-14.0), rz(24.0)));
-                setLocal(wx, ELL, rest, rx(-(48.0 - 34.0 * self.motion.drive)));
-                setLocal(wx, WRL, rest, rz(6.0));
+                const drive = self.motion.drive;
+                const haul = self.motion.load;
+                const x = -0.154 + 0.052 * drive - 0.018 * haul;
+                const y = -0.042 + 0.073 * drive + 0.057 * stun - 0.014 * haul;
+                const z = 0.092 + 0.068 * drive - 0.049 * haul;
+                const shaftTilt = lerpF(77 - 6 * drive - 9 * stun, 90, tuck);
+                wx[HELD] = mul3(mul(rx(shaftTilt), ry(lerpF(TRIDENT_YAW, 90, tuck))), tr(lerpF(x, -0.07, tuck) * H, y * H, lerpF(z, 0.159, tuck) * H), wx[CHEST]);
+                inline for (.{ SHR, SHL }) |sh| setLocal(wx, sh, rest, ry(0));
+                inline for (.{ ELR, WRR, ELL, WRL }) |joint| wx[joint] = wx[HELD];
             },
             .netter => {
                 const throw_ = 96.0 * self.motion.drive;
                 const haul = -74.0 * self.motion.load;
                 setLocal(wx, SHR, rest, mul3(rx(-14.0 + haul - throw_ + armStun - 18.0 * dk), ry(0), rz(-10.0 - 18.0 * self.motion.load)));
-                setLocal(wx, ELR, rest, rx(-(40.0 + 40.0 * self.motion.load - 30.0 * self.motion.drive)));
+                setLocal(wx, ELR, rest, rx(-(40.0 + 40.0 * self.motion.load - 30.0 * self.motion.drive + 72 * tuck)));
                 setLocal(wx, WRR, rest, rz(-6.0));
                 setLocal(wx, SHL, rest, mul3(rx(-(8.0 + swing) + armStun - 18.0 * dk), ry(0), rz(14.0)));
-                setLocal(wx, ELL, rest, rx(-26.0));
+                setLocal(wx, ELL, rest, rx(-26.0 - 86 * tuck));
                 setLocal(wx, WRL, rest, rz(6.0));
             },
             .shaman => {
@@ -839,8 +904,7 @@ pub const Fishman = struct {
                 setLocal(wx, WRL, rest, rz(6.0));
             },
         }
-        // ONLY THE TRIDENT OWES THE KIT FIT (`hero.staffFit`, the warriors' 180-is-plumb convention): at a bare `ry(0)` the mesh keeps its authored +Y, which off a hanging wrist points back up the forearm.
-        heromod.setJoint(wx, &rest, HELD, WRR, if (self.role == .spearman) heromod.staffFit(TRIDENT_TILT + 32.0 * self.motion.drive) else ry(0));
+        if (self.role != .spearman) heromod.setJoint(wx, &rest, HELD, WRR, ry(0));
     }
 };
 
@@ -970,19 +1034,43 @@ fn fatOf(role: Role) f32 {
     return if (role == .shaman) FAT else 1.0;
 }
 
+fn hipFinTip(side: f32, u: f32, fat: f32) rl.Vector3 {
+    return v3(side * (0.136 + 0.014 * u) * H * fat, (-0.061 + 0.051 * u) * H, (-0.026 - 0.101 * u) * H);
+}
+
 fn pelvisMesh(role: Role) rl.Mesh {
     var b = Builder.figure();
 
     const fat = fatOf(role);
     b.setMat(.skin);
-    b.addBlob(v3(0, 0, 0), v3(0.086 * H * fat, 0.068 * H, 0.074 * H * fat), 9, 6, SCALE);
-    b.addBlob(v3(0, -0.020 * H, 0.030 * H * fat), v3(0.070 * H * fat, 0.044 * H, 0.052 * H * fat), 8, 5, BELLY);
+    art.mottled(&b, v3(0, 0.011 * H, 0), v3(0.105 * H * fat, 0.075 * H, 0.078 * H * fat), 10, 16, SCALE, SCALE_DK, 5);
+    for ([_]f32{ -1, 1 }) |side| {
+        const root = v3(side * 0.080 * H * fat, 0.032 * H, -0.018 * H);
+        for (0..3) |j| {
+            const u = @as(f32, @floatFromInt(j)) * 0.5;
+            const bend = v3(side * (0.107 + 0.013 * u) * H * fat, 0.004 * H, -0.061 * H * u);
+            const tip = hipFinTip(side, u, fat);
+            art.plume(&b, root, bend, tip, v3(0, 0.013 * H, 0.021 * H), SCALE_DK, FIN);
+        }
+    }
+    b.setMat(.leather);
+    propart.clothInto(&b, &.{
+        .{ 0, -0.006, 0, 0.111 * fat, 0.084 * fat },
+        .{ 0, 0.026, 0, 0.109 * fat, 0.082 * fat },
+        .{ 0, 0.046, 0, 0.097 * fat, 0.076 * fat },
+    }, 0xBA17, TOTEM, CORD, .{ .scale = H, .ragged = true, .hemLo = -0.011, .hemHi = 0.006 });
+    for (0..5) |j| {
+        const a = -0.94 + @as(f32, @floatFromInt(j)) * 0.23;
+        const size: f32 = if (j == 2) 0.014 else 0.009;
+        b.addBlob(v3(@sin(a) * 0.108 * H * fat, (0.007 - 0.015 * @cos(3 * a)) * H, @cos(a) * 0.084 * H * fat), v3(size * H, 1.4 * size * H, size * H), 5, 8, BONE);
+    }
     if (role != .shaman) return b.toMesh();
     b.setMat(.cloth);
     propart.clothInto(&b, &.{
-        .{ 0.004, -0.300, 0, 0.182, 0.156 },
-        .{ -0.003, -0.150, 0, 0.132, 0.114 },
-        .{ 0, -0.010, 0, 0.098, 0.090 },
+        .{ 0.004, -0.300, 0, 0.211, 0.19 },
+        .{ -0.003, -0.156, 0, 0.183, 0.165 },
+        .{ 0, -0.082, 0, 0.171, 0.143 },
+        .{ 0, 0.019, 0, 0.162, 0.123 },
     }, 0x5A17, ROBE_DK, ROBE, .{ .scale = H, .ragged = true, .sides = 22 });
     b.setMat(.plain);
     b.addCapsule(v3(-0.088 * H, 0.012 * H, 0), v3(0.088 * H, 0.012 * H, 0), 0.011 * H, 0.011 * H, 6, CORD);
@@ -995,8 +1083,8 @@ fn lumbarMesh(role: Role) rl.Mesh {
     var rng = mathx.Rng.init(0xB311 + @as(u64, @intFromEnum(role)));
     const fat = fatOf(role);
     b.setMat(.skin);
-    b.addCapsule(v3(0, -0.035 * H, 0), v3(0, 0.076 * H, 0), 0.062 * H * fat, 0.074 * H * fat, 9, SCALE);
-    b.addBlob(v3(0, 0.034 * H, 0.038 * H * fat), v3(0.056 * H * fat, 0.040 * H * fat, 0.036 * H * fat), 7, 5, BELLY);
+    b.addCapsule(v3(0, -0.035 * H, 0), v3(0, 0.076 * H, 0), 0.070 * H * fat, 0.083 * H * fat, 14, SCALE);
+    art.mottled(&b, v3(0, 0.036 * H, 0.049 * H * fat), v3(0.056 * H * fat, 0.088 * H, 0.038 * H * fat), 12, 16, SCALE_LT, BELLY, 5);
     if (role != .shaman) return b.toMesh();
     b.addBlob(v3(0, 0.014 * H, 0.052 * H), v3(0.106 * H, 0.078 * H, 0.086 * H), 9, 7, BELLY);
     b.addBlob(v3(rng.range(-0.012, 0.012) * H, -0.014 * H, 0.058 * H), v3(0.092 * H, 0.052 * H, 0.070 * H), 8, 6, BELLY);
@@ -1016,7 +1104,7 @@ fn chestMesh() rl.Mesh {
         b.addCapsule(v3(side * 0.042 * H, 0.058 * H, 0), v3(side * SHOULDER_HALF * H, 0.058 * H, 0), 0.042 * H, 0.034 * H, 12, SCALE);
     }
     art.mottled(&b, v3(0, 0.040 * H, 0), v3(0.108 * H, 0.085 * H, 0.083 * H), 12, 19, SCALE, SCALE_LT, 6);
-    b.addBlob(v3(0, -0.004 * H, 0.020 * H), v3(0.086 * H, 0.052 * H, 0.062 * H), 9, 6, BELLY);
+    b.addBlob(v3(0, -0.004 * H, 0.020 * H), v3(0.079 * H, 0.072 * H, 0.068 * H), 11, 17, BELLY);
     b.addBlob(v3(0, 0.086 * H, -0.008 * H), v3(0.090 * H, 0.034 * H, 0.076 * H), 8, 6, SCALE_DK);
     b.setMat(.plain);
     var i: u32 = 0;
@@ -1050,29 +1138,80 @@ fn neckMesh() rl.Mesh {
     return b.toMesh();
 }
 
-fn headMesh(role: Role) rl.Mesh {
-    var b = Builder.figure();
-    b.setMat(.skin);
-    art.mottled(&b, v3(0, 0.014 * H, 0.014 * H), v3(0.053 * H, 0.049 * H, 0.060 * H), 11, 18, SCALE, SCALE_LT, 7);
-    const edge = switch (role) {
+fn fanColor(role: Role) rl.Color {
+    return switch (role) {
         .spearman => rgba(149, 55, 19, 255),
         .netter => rgba(39, 125, 112, 255),
         .shaman => rgba(166, 134, 65, 255),
     };
-    for ([_]f32{ -1, 1 }) |s| {
-        for (0..5) |i| {
-            const f = @as(f32, @floatFromInt(i)) / 4;
-            const end = v3(s * (0.104 - 0.034 * f) * H, (-0.047 + 0.158 * f) * H, (-0.074 - 0.025 * f) * H);
-            art.plume(&b, v3(s * 0.031 * H, 0.015 * H, 0.014 * H), v3(s * 0.070 * H, (0.072 * f - 0.015) * H, -0.034 * H), end, v3(s * 0.006 * H, 0.017 * H, 0.005 * H), SCALE_DK, edge);
+}
+
+fn fanRoot(side: f32) rl.Vector3 {
+    return v3(side * 0.042 * H, 0.015 * H, 0.004 * H);
+}
+
+fn fanMesh(role: Role, side: f32) rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.skin);
+    const edge = fanColor(role);
+    const count: usize = switch (role) {
+        .spearman => 5,
+        .netter => 6,
+        .shaman => 7,
+    };
+    var rng = mathx.Rng.init(0xAEA + @as(u64, @intCast(count)) + @as(u64, @intFromBool(side < 0)));
+    var prev = mathx.zero3;
+    for (0..count) |i| {
+        const f = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count - 1));
+        const sweep = mathx.sinf(f * std.math.pi);
+        const r = rng.range(0.94, 1.05) * H;
+        const height: f32 = switch (role) {
+            .spearman => -0.048 + 0.172 * f,
+            .netter => -0.061 + 0.137 * f,
+            .shaman => -0.087 + 0.194 * f,
+        };
+        const end = v3(side * (0.058 + 0.027 * sweep - 0.026 * f) * r, height * r, (-0.063 - 0.047 * f) * r);
+        b.addCapsule(mathx.zero3, end, 0.006 * H, 0.0016 * H, 6, SCALE_DK);
+        if (i > 0) {
+            const mid = mathx.scaleV(mathx.lerpV(prev, end, 0.5), if (role == .spearman) 0.64 else 0.84);
+            for ([_]rl.Vector3{ prev, mid }, [_]rl.Vector3{ mid, end }) |a, z| {
+                const n = mathx.normV(mathx.crossV(a, z));
+                const back = mathx.scaleV(n, -1);
+                b.triColored(.{ mathx.zero3, a, z }, .{ n, n, n }, .{ SCALE_DK, edge, edge });
+                b.triColored(.{ mathx.zero3, z, a }, .{ back, back, back }, .{ SCALE_DK, edge, edge });
+            }
         }
+        prev = end;
+    }
+    return b.toMesh();
+}
+
+fn headMesh(role: Role) rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.skin);
+    art.mottled(&b, v3(0, 0.014 * H, 0.014 * H), v3(0.053 * H, 0.049 * H, 0.060 * H), 11, 18, SCALE, SCALE_LT, 7);
+    const edge = fanColor(role);
+    for ([_]f32{ -1, 1 }) |s| {
         b.addCapsule(v3(s * 0.047 * H, 0.012 * H, 0.022 * H), v3(s * 0.042 * H, -0.014 * H, -0.004 * H), 0.006 * H, 0.004 * H, 7, GILL);
     }
-    b.addBlob(v3(0, -0.010 * H, 0.044 * H), v3(0.034 * H, 0.026 * H, 0.036 * H), 7, 5, BELLY);
+    b.addBlob(v3(0, -0.010 * H, 0.044 * H), v3(0.034 * H, 0.026 * H, 0.036 * H), 9, 15, BELLY);
     b.setMat(.plain);
-    b.addBlob(v3(0.039 * H, 0.030 * H, 0.044 * H), v3(0.017 * H, 0.017 * H, 0.015 * H), 6, 5, EYE);
-    b.addBlob(v3(-0.039 * H, 0.030 * H, 0.044 * H), v3(0.017 * H, 0.017 * H, 0.015 * H), 6, 5, EYE);
-    b.addBlob(v3(0.043 * H, 0.031 * H, 0.056 * H), v3(0.008 * H, 0.008 * H, 0.007 * H), 5, 4, EYE_RIM);
-    b.addBlob(v3(-0.043 * H, 0.031 * H, 0.056 * H), v3(0.008 * H, 0.008 * H, 0.007 * H), 5, 4, EYE_RIM);
+    b.addBlob(v3(0, -0.006 * H, 0.077 * H), v3(0.025 * H, 0.006 * H, 0.005 * H), 7, 13, EYE_RIM);
+    for ([_]f32{ -1, 1 }) |s| {
+        const eye = v3(s * 0.039 * H, 0.030 * H, 0.044 * H);
+        b.addBlob(eye, v3(0.018 * H, 0.018 * H, 0.016 * H), 9, 14, EYE);
+        b.addBlob(mathx.addV(eye, v3(s * 0.003 * H, 0, 0.014 * H)), v3(0.009 * H, 0.010 * H, 0.006 * H), 7, 11, EYE_RIM);
+        b.addBlob(mathx.addV(eye, v3(0, 0.005 * H, 0.019 * H)), v3(0.003 * H, 0.003 * H, 0.002 * H), 4, 7, BELLY);
+        const mouth = v3(0, -0.012 * H, 0.078 * H);
+        const corner = v3(s * 0.027 * H, -0.007 * H, 0.066 * H);
+        b.addCapsule(mouth, corner, 0.005 * H, 0.003 * H, 8, BELLY);
+        if (role != .spearman) {
+            const length: f32 = if (role == .shaman) 0.088 else 0.043;
+            const bend = v3(s * 0.044 * H, -0.020 * H, 0.072 * H);
+            b.addCapsule(corner, bend, 0.003 * H, 0.002 * H, 7, edge);
+            b.addCapsule(bend, v3(s * 0.050 * H, -length * H, 0.053 * H), 0.002 * H, 0.001 * H, 6, edge);
+        }
+    }
     switch (role) {
         .spearman => {},
         .netter => {
@@ -1130,6 +1269,10 @@ fn shinMesh(side: f32) rl.Mesh {
     return b.toMesh();
 }
 
+fn toeTip(side: f32, toe: f32) rl.Vector3 {
+    return v3(side * toe * 0.052 * H, -0.020 * H, (0.183 - 0.020 * @abs(toe) - 0.006 * toe) * H);
+}
+
 fn footMesh(side: f32) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
@@ -1137,7 +1280,7 @@ fn footMesh(side: f32) rl.Mesh {
     b.addBlob(v3(0, -0.015 * H, 0.108 * H), v3(0.055 * H, 0.014 * H, 0.048 * H), 6, 13, FIN_DK);
     for ([_]f32{ -1, 0, 1 }) |toe| {
         const root = v3(side * toe * 0.022 * H, -0.009 * H, 0.080 * H);
-        const tip = v3(side * toe * 0.052 * H, -0.020 * H, (0.183 - 0.020 * @abs(toe) - 0.006 * toe) * H);
+        const tip = toeTip(side, toe);
         b.addCapsule(root, tip, 0.016 * H, 0.009 * H, 8, SCALE);
         b.addBlob(tip, v3(0.010 * H, 0.008 * H, 0.013 * H), 5, 8, FIN);
     }
@@ -1185,6 +1328,7 @@ fn tridentMesh() rl.Mesh {
     b.setMat(.plain);
     b.addCapsule(v3(0, 0.34 * H, 0), v3(0, -0.60 * H, 0), 0.012 * H, 0.010 * H, 7, TOTEM);
     b.addCapsule(v3(0, 0.30 * H, 0), v3(0, 0.36 * H, 0), 0.016 * H, 0.014 * H, 6, CORD);
+    b.addCapsule(v3(-0.026 * H, 0.360 * H, 0), v3(0.026 * H, 0.360 * H, 0), 0.010 * H, 0.010 * H, 8, BONE);
     var i: i32 = 0;
     while (i < 3) : (i += 1) {
         const f = @as(f32, @floatFromInt(i)) - 1.0;
@@ -1201,9 +1345,11 @@ fn netBundleMesh() rl.Mesh {
     b.setMat(.plain);
     b.addBlob(v3(0, -0.020 * H, 0.006 * H), v3(0.040 * H, 0.034 * H, 0.038 * H), 7, 6, CORD);
     var i: u32 = 0;
-    while (i < 7) : (i += 1) {
-        const a = rng.angle();
-        const spread = rng.range(0.020, 0.052) * H;
+    var knees: [7]rl.Vector3 = undefined;
+    var tips: [7]rl.Vector3 = undefined;
+    while (i < tips.len) : (i += 1) {
+        const a = @as(f32, @floatFromInt(i)) * std.math.tau / tips.len + rng.signed() * 0.23;
+        const spread = rng.range(0.041, 0.063) * H;
         const drop = rng.range(0.16, 0.30) * H;
         const kx = mathx.cosf(a) * spread;
         const kz = mathx.sinf(a) * spread * 0.7 + 0.010 * H;
@@ -1211,10 +1357,15 @@ fn netBundleMesh() rl.Mesh {
         const tip = v3(kx * rng.range(0.5, 1.4), -0.050 * H - drop, kz * rng.range(0.4, 1.2));
         b.addCapsule(v3(0, -0.036 * H, 0.006 * H), knee, 0.009 * H, 0.007 * H, 5, CORD);
         b.addCapsule(knee, tip, 0.007 * H, 0.004 * H, 4, CORD);
-        b.addBlob(tip, v3(0.012 * H, 0.009 * H, 0.012 * H), 4, 5, CORD);
+        knees[i] = knee;
+        tips[i] = tip;
+        b.addBlob(tip, v3(0.012 * H, 0.009 * H, 0.012 * H), 5, 8, SALT);
     }
-    b.addBlob(v3(0.034 * H, -0.150 * H, 0.020 * H), v3(0.018 * H, 0.014 * H, 0.016 * H), 5, 5, SALT);
-    b.addBlob(v3(-0.028 * H, -0.210 * H, -0.010 * H), v3(0.016 * H, 0.013 * H, 0.015 * H), 5, 5, SALT);
+    for (knees, 0..) |point, j| {
+        const next = (j + 1) % tips.len;
+        b.addCapsule(point, tips[next], 0.003 * H, 0.003 * H, 5, CORD);
+        b.addCapsule(knees[next], tips[j], 0.003 * H, 0.003 * H, 5, CORD);
+    }
     return b.toMesh();
 }
 
@@ -1460,7 +1611,7 @@ test "THE TRIDENT IS CARRIED POINT-FIRST — measured off the posed bone, never 
     const fwd = mathx.headingDir(f.facing);
     const lead = ax.x * fwd.x + ax.z * fwd.z;
     const pitch = mathx.degrees(std.math.asin(mathx.clampF(ax.y, -1, 1)));
-    std.debug.print("\n  trident at tilt {d:.0}: leads {d:.2} along his facing, pitch {d:.0} deg\n", .{ TRIDENT_TILT, lead, pitch });
+    std.debug.print("\n  trident at yaw {d:.0}: leads {d:.2} along his facing, pitch {d:.0} deg\n", .{ TRIDENT_YAW, lead, pitch });
     try std.testing.expect(lead > 0.55);
     try std.testing.expect(pitch > -30.0 and pitch < 45.0);
 }
@@ -1475,6 +1626,13 @@ test "THE SUPPORT HAND HOLDS THE TRIDENT THROUGH THE THRUST" {
             _ = f.update(1.0 / 60.0, v3(0, 0, 1.2 * scale), 200, .{}, false);
             const target = foe.markOn(f.xf[HELD], v3(0, 0.14 * H, 0));
             const wrist = foe.markOn(f.xf[WRL], mathx.zero3);
+            const butt = foe.markOn(f.xf[HELD], v3(0, -0.60 * H, 0));
+            const tip = foe.markOn(f.xf[HELD], v3(0, 0.50 * H, 0));
+            for ([_]usize{ SPINE, CHEST }) |bone| {
+                const center = foe.markOn(f.xf[bone], mathx.zero3);
+                const gap = mathx.lenV(mathx.subV(center, mathx.closestOnSegV(center, butt, tip)));
+                try std.testing.expect(gap > 0.12 * H * f.rigSize());
+            }
             worst = @max(worst, mathx.lenV(mathx.subV(target, wrist)));
         }
         std.debug.print("\n  trident support hand scale {d:.2}: {d:.3} m\n", .{ scale, worst });
@@ -1506,6 +1664,56 @@ test "THE TWO THAT FIGHT THROW THEMSELVES OUT OF THE WAY — and the one in the 
     try std.testing.expectEqual(Choice.thrust, classify(.spearman, close, close, 0, 1.0, true, false, false, true));
     const far = ROLL_TRIGGER_R + 2.0;
     try std.testing.expectEqual(Choice.close, classify(.spearman, far, far, 0, 1.0, false, false, false, true));
+}
+
+test "the rolling fish turn over once with the feet clear and both hands on the spear" {
+    for ([_]Role{ .spearman, .netter }) |role| {
+        for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |size| {
+            var f = Fishman.spawnAs(role, mathx.zero3, 0, size, 0.25);
+            f.enterRoll(v3(0, 0, 2));
+            var turns: usize = 0;
+            var inverted = false;
+            for (0..97) |i| {
+                f.t = @as(f32, @floatFromInt(i)) * ROLL_DUR / 96;
+                f.pose();
+                const upside = f.xf[SKULL].m13 < f.xf[ROOT].m13;
+                if (upside and !inverted) turns += 1;
+                inverted = upside;
+                for ([_]usize{ ANKL, ANKR }) |ankle| {
+                    const toe = foe.markOn(f.xf[ankle], v3(0, -0.02 * H, 0.183 * H));
+                    try std.testing.expect(toe.y > -0.001);
+                }
+                if (role == .spearman) {
+                    for ([_]usize{ WRL, WRR }, [_]f32{ 0.14, 0 }) |wrist, distance| {
+                        const grip = foe.markOn(f.xf[HELD], v3(0, distance * H, 0));
+                        try std.testing.expect(mathx.lenV(mathx.subV(grip, foe.markOn(f.xf[wrist], mathx.zero3))) < 0.04 * size);
+                    }
+                }
+            }
+            try std.testing.expectEqual(@as(usize, 1), turns);
+            try std.testing.expect(!inverted);
+        }
+    }
+}
+
+test "the shoal's gill fans flare without leaving the skull" {
+    for (SPEC) |row| {
+        var f = Fishman.spawnAs(row.role, mathx.zero3, 0, 1, 0.25);
+        const before = f.fanXf;
+        const restHead = rl.math.matrixInvert(f.xf[SKULL]);
+        f.motion.load = 1;
+        f.pose();
+        const loadedHead = rl.math.matrixInvert(f.xf[SKULL]);
+        for ([_]f32{ 1, -1 }, 0..) |side, i| {
+            const base = foe.markOn(f.xf[SKULL], fanRoot(side));
+            const tip = v3(side * 0.06 * H, 0, -0.09 * H);
+            try std.testing.expect(mathx.lenV(mathx.subV(base, foe.markOn(f.fanXf[i], mathx.zero3))) < 0.0001);
+            const rest = foe.markOn(mul(before[i], restHead), tip);
+            const flare = foe.markOn(mul(f.fanXf[i], loadedHead), tip);
+            try std.testing.expect(side * (flare.x - rest.x) > 0.02 * H);
+            try std.testing.expect(mathx.lenV(mathx.subV(flare, rest)) > 0.04 * H);
+        }
+    }
 }
 
 test "THE ROLL HAS I-FRAMES, AND FRAMES AT BOTH ENDS THAT ARE NOT" {

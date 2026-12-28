@@ -147,8 +147,20 @@ fn bridgeOn(i: usize, out: *[MAX_FEED]usize, k: usize) usize {
     return n;
 }
 
-pub fn feeders(i: usize, out: *[MAX_FEED]usize) []const usize {
-    const n = NODES[i];
+const Feed = struct { ids: [MAX_FEED]usize = undefined, len: usize };
+const FEEDS = blk: {
+    @setEvalBranchQuota(50000);
+    var result: [N]Feed = undefined;
+    for (&result, 0..) |*row, i| row.len = buildFeed(i, &row.ids).len;
+    break :blk result;
+};
+
+fn feeders(i: usize) []const usize {
+    return FEEDS[i].ids[0..FEEDS[i].len];
+}
+
+fn buildFeed(i: usize, out: *[MAX_FEED]usize) []const usize {
+    const n = NODES_BANK[i];
     if (n.seam) |s| {
         const a = bridgeAnchors(s, n.ring);
         out[0] = a[0];
@@ -533,8 +545,7 @@ pub const Tree = struct {
     }
 
     pub fn reached(self: *const Tree, i: usize) bool {
-        var buf: [MAX_FEED]usize = undefined;
-        const fs = feeders(i, &buf);
+        const fs = feeders(i);
         if (fs.len == 0) return true;
         for (fs) |f| {
             if (self.taken[f]) return true;
@@ -660,12 +671,19 @@ fn radiusOf(n: Node) f32 {
 pub const HUB: usize = N;
 pub const SPOTS: usize = N + 1;
 
+const UNIT_POS = blk: {
+    @setEvalBranchQuota(10000);
+    var positions: [N]rl.Vector2 = undefined;
+    for (NODES_BANK, 0..) |n, i| {
+        const a = angleOf(n);
+        const r = radiusOf(n);
+        positions[i] = .{ .x = mathx.sinf(a) * r, .y = -mathx.cosf(a) * r };
+    }
+    break :blk positions;
+};
+
 fn unitPos(i: usize) rl.Vector2 {
-    if (i >= N) return .{ .x = 0, .y = 0 };
-    const n = NODES[i];
-    const a = angleOf(n);
-    const r = radiusOf(n);
-    return .{ .x = mathx.sinf(a) * r, .y = -mathx.cosf(a) * r };
+    return if (i < N) UNIT_POS[i] else .{ .x = 0, .y = 0 };
 }
 
 const STEP_CONE: f32 = 0.5;
@@ -810,8 +828,7 @@ pub fn draw(t: *const Tree, wh: Wheel, x: i32, y: i32, w: i32, h: i32, spendable
     for (0..N) |i| {
         const n = NODES[i];
         const to = place(l, i);
-        var buf: [MAX_FEED]usize = undefined;
-        const fs = feeders(i, &buf);
+        const fs = feeders(i);
         if (fs.len == 0) {
             rl.drawLineEx(hub, to, l.unit * (if (t.taken[i]) @as(f32, 0.055) else 0.038), mathx.withAlpha(n.arm.ink(), if (t.taken[i]) 225 else 130));
             continue;
@@ -1043,8 +1060,7 @@ test "EVERY BRANCH HAS ITS OWN KEYSTONE, and EVERY line up the lattice climbs to
             while (true) {
                 line[depth] = at;
                 depth += 1;
-                var buf: [MAX_FEED]usize = undefined;
-                const all = feeders(at, &buf);
+                const all = feeders(at);
                 var own: usize = 0;
                 for (all) |f| own += @intFromBool(NODES[f].seam == null);
                 if (own == 0) break;
@@ -1083,8 +1099,7 @@ test "SIX BRANCHES, TWO PER CLASS — and each one is its own idea end to end" {
 test "THE LINK IS THE RULE — every feeder is its own arm's and its own branch's, exactly one ring in" {
     var widest: usize = 0;
     for (0..N) |i| {
-        var buf: [MAX_FEED]usize = undefined;
-        const fs = feeders(i, &buf);
+        const fs = feeders(i);
         for (fs) |f| {
             if (NODES[i].seam != null or NODES[f].seam != null) {
                 try std.testing.expectEqual(NODES[i].ring, NODES[f].ring);
@@ -1107,8 +1122,7 @@ test "THE LINK IS THE RULE — every feeder is its own arm's and its own branch'
         if (NODES[i].ring + 1 >= RINGS) continue;
         var opens: usize = 0;
         for (0..N) |j| {
-            var buf: [MAX_FEED]usize = undefined;
-            for (feeders(j, &buf)) |f| {
+            for (feeders(j)) |f| {
                 if (f == i) opens += 1;
             }
         }
@@ -1147,9 +1161,8 @@ test "…AND WHAT IT SAVES IS THE FAR ARM'S CLIMB, which is the whole reason to 
             var at = want;
             while (true) {
                 own += 1;
-                var buf: [MAX_FEED]usize = undefined;
                 var next: ?usize = null;
-                for (feeders(at, &buf)) |f| {
+                for (feeders(at)) |f| {
                     if (NODES[f].seam == null and NODES[f].arm == NODES[want].arm) next = f;
                 }
                 at = next orelse break;
@@ -1431,8 +1444,7 @@ test "POINT AT A NODE AND YOU GO TO THAT NODE — the stick's bearing IS the ste
         try std.testing.expectEqual(i, step(HUB, p.x, p.y));
     }
     for (0..N) |i| {
-        var buf: [MAX_FEED]usize = undefined;
-        for (feeders(i, &buf)) |f| {
+        for (feeders(i)) |f| {
             const a = unitPos(f);
             const b = unitPos(i);
             try std.testing.expectEqual(i, step(f, b.x - a.x, b.y - a.y));

@@ -9,6 +9,26 @@ const add = m.addV;
 const sub = m.subV;
 const scale = m.scaleV;
 
+pub fn staffPalm(h: f32, grip: V, color: C) rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.plain);
+    b.addCapsule(m.zero3, add(grip, v3(0.011 * h, 0, -0.010 * h)), 0.012 * h, 0.018 * h, 10, color);
+    return b.toMesh();
+}
+
+pub fn curledFingers(b: *Builder, h: f32, grip: V, color: C, light: C) void {
+    b.setMat(.plain);
+    for (0..4) |i| {
+        const y = (0.016 - 0.010 * @as(f32, @floatFromInt(i))) * h;
+        const base = add(grip, v3(-0.012 * h, y, 0.010 * h));
+        const joint = add(grip, v3(-0.016 * h, y, -0.012 * h));
+        const tip = add(grip, v3(0.006 * h, y - 0.002 * h, -0.017 * h));
+        b.addCapsule(base, joint, 0.006 * h, 0.0056 * h, 8, color);
+        b.addCapsule(joint, tip, 0.0056 * h, 0.004 * h, 8, light);
+    }
+    b.addCapsule(add(grip, v3(0, 0.014 * h, 0.016 * h)), add(grip, v3(0.016 * h, -0.004 * h, 0)), 0.007 * h, 0.005 * h, 8, color);
+}
+
 pub fn glance(t: f32, seed: f32) f32 {
     const a = t + seed * 17.3;
     const signal = m.sinf(a * 1.7) + 0.53 * m.sinf(a * 2.61);

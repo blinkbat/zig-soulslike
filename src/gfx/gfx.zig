@@ -10,13 +10,7 @@ const alloc = std.heap.raw_c_allocator;
 
 // Shadow sampler lives on a high texture slot raylib's default material never binds (it only uses slot 0 for albedo), so the per-frame bind survives drawModel/drawMesh.
 const SLOT_SHADOW: i32 = 12;
-const SLOT_SOIL: i32 = 13;
-const SLOT_WATER: i32 = 14;
-const SLOT_SOILCOV: i32 = 15;
-const SLOT_SOILEDGE: i32 = 16;
-const SLOT_WATEREDGE: i32 = 17;
-const SLOT_CAVECOV: i32 = 18;
-const SLOT_CAVEROOF: i32 = 19;
+const TERRAIN_FIELDS = .{ "soil", "water", "soilCov", "soilEdge", "waterEdge", "caveCov", "caveRoof" };
 
 pub const SOIL_N: i32 = 200;
 
@@ -488,20 +482,10 @@ pub const Scene = struct {
         rl.setShaderValue(shader, rl.getShaderLocation(shader, "shadowMap"), &slotShadow, .int);
         var res: i32 = SHADOWMAP_RES;
         rl.setShaderValue(shader, rl.getShaderLocation(shader, "shadowMapResolution"), &res, .int);
-        var slotSoil = SLOT_SOIL;
-        rl.setShaderValue(shader, rl.getShaderLocation(shader, "soilMap"), &slotSoil, .int);
-        var slotWater = SLOT_WATER;
-        rl.setShaderValue(shader, rl.getShaderLocation(shader, "waterMap"), &slotWater, .int);
-        var slotSoilCov = SLOT_SOILCOV;
-        rl.setShaderValue(shader, rl.getShaderLocation(shader, "soilCovMap"), &slotSoilCov, .int);
-        var slotSoilEdge = SLOT_SOILEDGE;
-        rl.setShaderValue(shader, rl.getShaderLocation(shader, "soilEdgeMap"), &slotSoilEdge, .int);
-        var slotWaterEdge = SLOT_WATEREDGE;
-        rl.setShaderValue(shader, rl.getShaderLocation(shader, "waterEdgeMap"), &slotWaterEdge, .int);
-        var slotCaveCov = SLOT_CAVECOV;
-        rl.setShaderValue(shader, rl.getShaderLocation(shader, "caveCovMap"), &slotCaveCov, .int);
-        var slotCaveRoof = SLOT_CAVEROOF;
-        rl.setShaderValue(shader, rl.getShaderLocation(shader, "caveRoofMap"), &slotCaveRoof, .int);
+        inline for (TERRAIN_FIELDS, 0..) |name, i| {
+            var slot: i32 = SLOT_SHADOW + 1 + i;
+            rl.setShaderValue(shader, rl.getShaderLocation(shader, name ++ "Map"), &slot, .int);
+        }
         var waterOff: i32 = 0;
         rl.setShaderValue(shader, rl.getShaderLocation(shader, "waterOn"), &waterOff, .int);
         rl.setShaderValue(shader, rl.getShaderLocation(shader, "waterSheet"), &waterOff, .int);
@@ -757,20 +741,10 @@ pub const Scene = struct {
     }
 
     fn bindSoil(self: *Scene) void {
-        rl.gl.rlActiveTextureSlot(SLOT_SOIL);
-        rl.gl.rlEnableTexture(self.soilTex.id);
-        rl.gl.rlActiveTextureSlot(SLOT_WATER);
-        rl.gl.rlEnableTexture(self.waterTex.id);
-        rl.gl.rlActiveTextureSlot(SLOT_SOILCOV);
-        rl.gl.rlEnableTexture(self.soilCovTex.id);
-        rl.gl.rlActiveTextureSlot(SLOT_SOILEDGE);
-        rl.gl.rlEnableTexture(self.soilEdgeTex.id);
-        rl.gl.rlActiveTextureSlot(SLOT_WATEREDGE);
-        rl.gl.rlEnableTexture(self.waterEdgeTex.id);
-        rl.gl.rlActiveTextureSlot(SLOT_CAVECOV);
-        rl.gl.rlEnableTexture(self.caveCovTex.id);
-        rl.gl.rlActiveTextureSlot(SLOT_CAVEROOF);
-        rl.gl.rlEnableTexture(self.caveRoofTex.id);
+        inline for (TERRAIN_FIELDS, 0..) |name, i| {
+            rl.gl.rlActiveTextureSlot(SLOT_SHADOW + 1 + i);
+            rl.gl.rlEnableTexture(@field(self, name ++ "Tex").id);
+        }
         rl.gl.rlActiveTextureSlot(0);
     }
 
@@ -1071,12 +1045,18 @@ pub const Builder = struct {
                 return v3(cc.x + xx.x * sx + y.x * sy + z.x * sz, cc.y + xx.y * sx + y.y * sy + z.y * sz, cc.z + xx.z * sx + y.z * sy + z.z * sz);
             }
         }.at;
-        self.quad(corner(c, ax, ay, az, 1, -1, -1), corner(c, ax, ay, az, 1, 1, -1), corner(c, ax, ay, az, 1, 1, 1), corner(c, ax, ay, az, 1, -1, 1), norm3(ax), col);
-        self.quad(corner(c, ax, ay, az, -1, -1, 1), corner(c, ax, ay, az, -1, 1, 1), corner(c, ax, ay, az, -1, 1, -1), corner(c, ax, ay, az, -1, -1, -1), norm3(neg(ax)), col);
-        self.quad(corner(c, ax, ay, az, -1, 1, -1), corner(c, ax, ay, az, -1, 1, 1), corner(c, ax, ay, az, 1, 1, 1), corner(c, ax, ay, az, 1, 1, -1), norm3(ay), col);
-        self.quad(corner(c, ax, ay, az, -1, -1, 1), corner(c, ax, ay, az, -1, -1, -1), corner(c, ax, ay, az, 1, -1, -1), corner(c, ax, ay, az, 1, -1, 1), norm3(neg(ay)), col);
-        self.quad(corner(c, ax, ay, az, -1, -1, 1), corner(c, ax, ay, az, 1, -1, 1), corner(c, ax, ay, az, 1, 1, 1), corner(c, ax, ay, az, -1, 1, 1), norm3(az), col);
-        self.quad(corner(c, ax, ay, az, 1, -1, -1), corner(c, ax, ay, az, -1, -1, -1), corner(c, ax, ay, az, -1, 1, -1), corner(c, ax, ay, az, 1, 1, -1), norm3(neg(az)), col);
+        const ux = norm3(ax);
+        const uy = norm3(ay);
+        const uz = norm3(az);
+        const nx = mathx.normVOr(cross(uy, uz), ux);
+        const ny = mathx.normVOr(cross(uz, ux), uy);
+        const nz = mathx.normVOr(cross(ux, uy), uz);
+        self.quad(corner(c, ax, ay, az, 1, -1, -1), corner(c, ax, ay, az, 1, 1, -1), corner(c, ax, ay, az, 1, 1, 1), corner(c, ax, ay, az, 1, -1, 1), nx, col);
+        self.quad(corner(c, ax, ay, az, -1, -1, 1), corner(c, ax, ay, az, -1, 1, 1), corner(c, ax, ay, az, -1, 1, -1), corner(c, ax, ay, az, -1, -1, -1), neg(nx), col);
+        self.quad(corner(c, ax, ay, az, -1, 1, -1), corner(c, ax, ay, az, -1, 1, 1), corner(c, ax, ay, az, 1, 1, 1), corner(c, ax, ay, az, 1, 1, -1), ny, col);
+        self.quad(corner(c, ax, ay, az, -1, -1, 1), corner(c, ax, ay, az, -1, -1, -1), corner(c, ax, ay, az, 1, -1, -1), corner(c, ax, ay, az, 1, -1, 1), neg(ny), col);
+        self.quad(corner(c, ax, ay, az, -1, -1, 1), corner(c, ax, ay, az, 1, -1, 1), corner(c, ax, ay, az, 1, 1, 1), corner(c, ax, ay, az, -1, 1, 1), nz, col);
+        self.quad(corner(c, ax, ay, az, 1, -1, -1), corner(c, ax, ay, az, -1, -1, -1), corner(c, ax, ay, az, -1, 1, -1), corner(c, ax, ay, az, 1, 1, -1), neg(nz), col);
     }
 
     pub fn addCylinder(self: *Builder, a: rl.Vector3, b: rl.Vector3, ra: f32, rb: f32, sides: i32, col: rl.Color) void {
@@ -1528,6 +1508,29 @@ test "EVERY PROGRAM THAT USES THE NOISE BASIS DECLARES IT ONCE — spliced, not 
         try std.testing.expectEqual(@as(usize, 1), count(src, "float vnoise(vec2 p){"));
     }
     try std.testing.expectEqual(@as(usize, 0), count(glsl.retroFS, "float vnoise(vec2 p){"));
+}
+
+test "skewed box normals follow outward winding for either handedness" {
+    for ([_]f32{ 1, -1, 0.0002, -0.0002 }) |scale| {
+        var b = Builder.init();
+        defer b.deinit();
+        b.addBox(mathx.zero3, mathx.scaleV(v3(1, 0.5, 0), @abs(scale)), mathx.scaleV(v3(0, 1, 0.2), @abs(scale)), mathx.scaleV(v3(0.3, 0, 1), scale), rl.Color.white);
+        try std.testing.expectEqual(@as(usize, 36), b.vertCount());
+        for (0..12) |tri| {
+            const p = b.pos.items[tri * 9 ..][0..9];
+            const a = v3(p[0], p[1], p[2]);
+            const ab = norm3(mathx.subV(v3(p[3], p[4], p[5]), a));
+            const ac = norm3(mathx.subV(v3(p[6], p[7], p[8]), a));
+            const outward = norm3(cross(ab, ac));
+            try std.testing.expect(dot3(outward, a) > 0);
+            for (0..3) |i| {
+                const n = b.nrm.items[tri * 9 + i * 3 ..][0..3];
+                const normal = v3(n[0], n[1], n[2]);
+                try std.testing.expectApproxEqAbs(@as(f32, 1), mathx.lenV(normal), 0.0001);
+                try std.testing.expect(dot3(normal, outward) > 0.9999);
+            }
+        }
+    }
 }
 
 test "capsule normals follow their rounded ends and tapered sides" {

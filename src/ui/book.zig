@@ -187,16 +187,10 @@ comptime {
         @compileError("book: the `res_*` rows of `Der` are not one contiguous run of `combat.NELEM`");
 }
 
-const armourOf = heromod.armourOf;
-
 fn sheetOf(l: Loadout, perk: ptree.Bonus) stats.Sheet {
     var s = perk.sheet();
     heromod.boonsOnto(l.worn, &s);
     return s;
-}
-
-fn resOf(l: Loadout, perk: ptree.Bonus) combat.Resists {
-    return perk.res.plus(combat.resists(heromod.suitOf(l.worn).plate.res));
 }
 
 fn deriveWith(l: Loadout, v: View, perk: ptree.Bonus) [ND]f32 {
@@ -221,22 +215,25 @@ fn deriveWith(l: Loadout, v: View, perk: ptree.Bonus) [ND]f32 {
         heromod.swingSecs(b, true, row)
     else
         0;
-    d[@intFromEnum(Der.hp)] = heromod.hpMaxOf(sheet, l.worn, perk);
-    d[@intFromEnum(Der.fp)] = heromod.fpMaxOf(sheet, l.worn, perk);
-    const res = resOf(l, perk);
+    const suit = heromod.suitOf(l.worn);
+    const hp = heromod.hpMaxFrom(sheet, suit.charm, perk);
+    const fp = heromod.fpMaxFrom(sheet, suit.charm, perk);
+    d[@intFromEnum(Der.hp)] = hp;
+    d[@intFromEnum(Der.fp)] = fp;
+    const res = perk.res.plus(combat.resists(suit.plate.res));
     for (0..combat.NELEM) |i| d[@intFromEnum(Der.res_fire) + i] = res.at(@enumFromInt(i));
     const guards = heromod.handsHold(l.arm, l.off, .shield);
     const board = heromod.armRow(l.worn, .hand_shield);
     // THE BOARD'S OWN NEGATION PLUS THE TREE'S, capped where the fight caps it (`combat.GUARD_NEGATE_CAP`).
     d[@intFromEnum(Der.guard)] = if (guards) combat.guardNegation(board.negate, perk.guard) * 100.0 else 0;
     d[@intFromEnum(Der.arc)] = if (guards) combat.GUARD_ARC * board.arc else 0;
-    const armour = armourOf(l.worn) + perk.armour;
+    const armour = suit.plate.a + perk.armour;
     d[@intFromEnum(Der.armour)] = armour;
     d[@intFromEnum(Der.negate)] = 100.0 * combat.armourNegation(armour, heromod.ATK_HEAVY_HIT.dmg);
     const casts = heromod.handsHold(l.arm, l.off, .wand);
     d[@intFromEnum(Der.spell)] = if (casts) perk.spellDamage(l.spell, sheet) else 0;
     d[@intFromEnum(Der.spell_fp)] = if (casts) perk.castFp(l.spell) else 0;
-    d[@intFromEnum(Der.quick)] = quickWorth(l.quick, l.worn, sheet, perk);
+    d[@intFromEnum(Der.quick)] = quickWorth(l.quick, hp, fp, perk);
     d[@intFromEnum(Der.ammo)] = @floatFromInt(v.quiver.count(l.ammo));
     return d;
 }
@@ -463,10 +460,9 @@ fn slotTally(s: SlotId, v: View, perk: ptree.Bonus) ?u8 {
     };
 }
 
-fn quickWorth(kind: ?item.Kind, worn: heromod.Worn, sheet: stats.Sheet, perk: ptree.Bonus) f32 {
+fn quickWorth(kind: ?item.Kind, hpMax: f32, fpMax: f32, perk: ptree.Bonus) f32 {
     const k = kind orelse return 0;
-    const hpMax = heromod.hpMaxOf(sheet, worn, perk);
-    if (combat.flaskOf(k)) |f| return combat.flaskPour(f, hpMax, heromod.fpMaxOf(sheet, worn, perk), perk.flaskHeal);
+    if (combat.flaskOf(k)) |f| return combat.flaskPour(f, hpMax, fpMax, perk.flaskHeal);
     return switch (item.use(k)) {
         .none => 0,
         .regen => |r| hpMax * r.frac,
@@ -1156,6 +1152,13 @@ fn bagCells(v: View) usize {
 
 fn bagAt(v: View, i: usize) ?item.Kind {
     return if (i == 0) .gold_purse else v.bag.nth(i - 1);
+}
+
+pub fn bagOrdinal(v: View, want: item.Kind) ?usize {
+    for (0..bagCells(v)) |i| {
+        if (bagAt(v, i) == want) return i;
+    }
+    return null;
 }
 
 fn heldOf(v: View, k: item.Kind) u32 {
@@ -3102,6 +3105,8 @@ test "IN COMBAT THE BAG IS SHUT: the inventory refuses Use and the panel says wh
     b.page = .inventory;
     b.cur[idx(.inventory)] = 1;
     try std.testing.expectEqual(item.Kind.mushroom_jerky, bagAt(calm, 1).?);
+    try std.testing.expectEqual(@as(usize, 1), bagOrdinal(calm, .mushroom_jerky).?);
+    try std.testing.expectEqual(@as(usize, 0), bagOrdinal(calm, .gold_purse).?);
     try std.testing.expectEqual(Action{ .use = .mushroom_jerky }, b.confirm(calm));
     try std.testing.expectEqual(Action.none, b.confirm(fighting));
 }
@@ -3160,15 +3165,16 @@ test "the quick row prices whatever the bar holds, flask or not" {
     const flasks = combat.Flasks{};
     const quiver = combat.Quiver{};
     const v = testView(&bag, &sheet, &res, &flasks, &quiver, .sword);
-    _ = v;
-    const bare = heromod.Worn{};
-    try std.testing.expectApproxEqAbs(sheet.hp() * combat.FLASK_HP_FRAC, quickWorth(.crimson_flask, bare, sheet, .{}), 1e-3);
-    try std.testing.expectApproxEqAbs(sheet.fp() * combat.FLASK_FP_FRAC, quickWorth(.cerulean_flask, bare, sheet, .{}), 1e-3);
+    var loadout = inForce(v);
+    try std.testing.expectApproxEqAbs(sheet.hp() * combat.FLASK_HP_FRAC, quickWorth(.crimson_flask, sheet.hp(), sheet.fp(), .{}), 1e-3);
+    try std.testing.expectApproxEqAbs(sheet.fp() * combat.FLASK_FP_FRAC, quickWorth(.cerulean_flask, sheet.hp(), sheet.fp(), .{}), 1e-3);
     const jerky = item.use(.mushroom_jerky).regen;
-    try std.testing.expectApproxEqAbs(sheet.hp() * jerky.frac, quickWorth(.mushroom_jerky, bare, sheet, .{}), 1e-3);
-    var ringed = heromod.Worn{};
-    ringed.put(.ring, .leech_signet);
-    try std.testing.expect(quickWorth(.crimson_flask, ringed, sheet, .{}) < quickWorth(.crimson_flask, bare, sheet, .{}));
+    try std.testing.expectApproxEqAbs(sheet.hp() * jerky.frac, quickWorth(.mushroom_jerky, sheet.hp(), sheet.fp(), .{}), 1e-3);
+    loadout.quick = .crimson_flask;
+    const bare = derive(loadout, v);
+    loadout.worn.put(.ring, .leech_signet);
+    const ringed = derive(loadout, v);
+    try std.testing.expect(ringed[@intFromEnum(Der.quick)] < bare[@intFromEnum(Der.quick)]);
 }
 
 test "the sockets are fitted to the panel, and never off the end of it" {

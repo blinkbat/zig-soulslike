@@ -21,7 +21,6 @@ const FUR_DK = rgba(14, 11, 8, 255);
 const FUR_LT = rgba(46, 38, 26, 255);
 const MUZZLE = rgba(18, 15, 12, 255);
 const NOSE = rgba(10, 9, 8, 255);
-const EAR_IN = rgba(74, 44, 37, 255);
 const EYE = rgba(250, 196, 74, 105);
 const TOOTH = rgba(150, 143, 126, 255);
 const HIDE = rgba(24, 18, 14, 255);
@@ -108,8 +107,8 @@ const LOCK_AT = v3(0, 0.02 * H, 0.05 * H);
 
 /// The kobold's PAW footprint, measured off `footMesh` below: the pad spans z −0.041·H…+0.206·H and x ±0.052·H, its underside on the ankle plane.
 const solePatches = [_]heromod.SolePatch{
-    .{ .bone = ANKL, .heel = 0.041 * H, .toe = 0.206 * H, .halfW = 0.052 * H, .drop = 0.042 * H },
-    .{ .bone = ANKR, .heel = 0.041 * H, .toe = 0.206 * H, .halfW = 0.052 * H, .drop = 0.042 * H },
+    .{ .bone = ANKL, .heel = 0.064 * H, .toe = 0.224 * H, .halfW = 0.052 * H, .drop = 0.052 * H },
+    .{ .bone = ANKR, .heel = 0.064 * H, .toe = 0.224 * H, .halfW = 0.052 * H, .drop = 0.052 * H },
 };
 
 const A_PROT = 4.6;
@@ -351,6 +350,7 @@ pub const Kobold = struct {
     axeIs: ?[2][2]rl.Vector3 = null,
     xf: [N]rl.Matrix = undefined,
     jawXf: rl.Matrix = undefined,
+    earXf: [2]rl.Matrix = undefined,
     tailXf: [TAIL_N]rl.Matrix = undefined,
     tailWhip: f32 = 0,
     rest: [N]rl.Vector3 = undefined,
@@ -977,16 +977,17 @@ pub const Kobold = struct {
         }, facingDeg, self.pos);
 
         if (dead) {
-            self.legCrumple(&wx, dk);
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink + self.hop, self.facing, dk);
         } else if (self.state == .dash or crouch > 0.5 or self.moving < 0.25) {
             self.plantedLegs(&wx, fly);
         } else {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
+            heromod.foeLegPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         }
         self.poseUpper(&wx, dk, stunAmt, prot, o);
         heromod.deflectUpper(&wx, self.deflect.spring.v, self.facing, self.chopLeftHand);
         self.xf = wx;
         self.poseJaw();
+        self.poseEars(dk, stunAmt);
         self.poseTail(dk, stunAmt);
         if (self.role == .berserker) {
             self.xf[KIT] = self.axeFrame(false);
@@ -995,11 +996,13 @@ pub const Kobold = struct {
             self.axeIs = edges;
         } else if (self.role == .priest) {
             const grip = gripAt(H);
-            const turn = mul3(tr(-grip.x, -grip.y, -grip.z), rx(mathx.lerpF(24, 156, self.priestCast.v)), tr(grip.x, grip.y, grip.z));
+            const turn = mul3(tr(-grip.x, -grip.y, -grip.z), rx(mathx.lerpF(72, 156, self.priestCast.v)), tr(grip.x, grip.y, grip.z));
             self.xf[KIT] = mul(turn, self.xf[WRR]);
+            if (dead) self.xf[KIT] = foe.restOnFloor(self.xf[KIT], grip, v3(grip.x, grip.y - 0.115 * H, grip.z), self.pos.y + sink + 0.018 * H * fs);
         }
         if (self.role == .slinger) {
             self.xf[KIT] = self.slingFrame();
+            if (dead) self.xf[KIT] = foe.restOnFloor(self.xf[KIT], gripAt(H), slingPouch(), self.pos.y + sink + 0.023 * H * fs);
             const edge = self.mouthEdge();
             self.mouthWas = self.mouthIs orelse edge;
             self.mouthIs = edge;
@@ -1018,15 +1021,6 @@ pub const Kobold = struct {
         }
     }
 
-    fn legCrumple(self: *Kobold, wx: *[N]rl.Matrix, dk: f32) void {
-        setLocal(wx, HIPL, self.rest, mul(rx(-64.0 * dk), rz(-heromod.HIP_ADDUCT - 16.0 * dk)));
-        setLocal(wx, KNEEL, self.rest, rx(heromod.IDLE_KNEE + 96.0 * dk));
-        setLocal(wx, ANKL, self.rest, mul(rx(24.0 * dk), ry(heromod.FOOT_TOEOUT)));
-        setLocal(wx, HIPR, self.rest, mul(rx(-22.0 * dk), rz(heromod.HIP_ADDUCT + 30.0 * dk)));
-        setLocal(wx, KNEER, self.rest, rx(heromod.IDLE_KNEE + 52.0 * dk));
-        setLocal(wx, ANKR, self.rest, mul(rx(10.0 * dk), ry(-heromod.FOOT_TOEOUT)));
-    }
-
     fn poseJaw(self: *Kobold) void {
         const a = GAPE_DEG * self.gape();
         self.jawXf = mul(mul3(
@@ -1034,6 +1028,26 @@ pub const Kobold = struct {
             rx(a),
             tr(JAW_PIVOT.x, JAW_PIVOT.y, JAW_PIVOT.z),
         ), self.xf[SKULL]);
+    }
+
+    fn poseEars(self: *Kobold, dk: f32, stunAmt: f32) void {
+        const m = self.moving;
+        const pin = @max(stunAmt, self.heaveAmt(), self.biteLunge(), self.dashFly(), dk);
+        for (earSides, 0..) |side, i| {
+            const root = earRoot(side);
+            const listen = art.glance(self.elapsed * 0.85, self.seed + side * 0.16);
+            const tick = self.elapsed * 1.83 + self.seed * 8.1 + side * 1.9;
+            const flick = mathx.smoothstep(0.978, 1, mathx.sinf(tick)) - 0.41 * mathx.smoothstep(0.964, 1, mathx.sinf(tick - 0.33));
+            const bounce = mathx.sinf(2 * std.math.tau * self.phase - 0.63 + side * 0.23);
+            const carry = switch (self.role) {
+                .berserker => -8 + 5 * side - 0.55 * self.chopThrow(),
+                .priest => 3 + 11 * self.priestCast.v,
+                .slinger => 9 * side + 4 - 19 * self.slingArmSpring.s[4].v,
+            };
+            const tilt = mathx.lerpF(carry + 6 * bounce * m + (7 * listen - 19 * flick) * (1 - m), -42, pin);
+            const sweep = mathx.lerpF(8 + 10 * listen, 38, pin);
+            self.earXf[i] = mul(mul3(rz(side * tilt), ry(side * sweep), tr(root.x, root.y, root.z)), self.xf[SKULL]);
+        }
     }
 
     fn poseTail(self: *Kobold, dk: f32, stunAmt: f32) void {
@@ -1071,7 +1085,10 @@ pub const Kobold = struct {
         const grip = gripAt(H);
         const tilt = self.zerkArms[if (left) 4 else 5];
         const turn = mul3(tr(-grip.x, -grip.y, -grip.z), rx(tilt), tr(grip.x, grip.y, grip.z));
-        return mul(turn, self.xf[if (left) WRL else WRR]);
+        const axe = mul(turn, self.xf[if (left) WRL else WRR]);
+        if (self.state != .dead) return axe;
+        const floor = self.pos.y + foe.rigSink(0.4, self.scale, self.fade);
+        return foe.restOnFloor(axe, grip, v3(0, grip.y + AXE_HAFT * H, grip.z), floor + 0.084 * H * self.scale);
     }
 
     fn axeEdge(self: *const Kobold, left: bool) [2]rl.Vector3 {
@@ -1175,7 +1192,7 @@ pub const Kobold = struct {
         const headYaw = -counter * 0.5 + 6.0 * mathx.sinf(self.elapsed * 0.7 + self.seed * 6.0) * (1.0 - m);
         const headPitch = -3.0 - nod * 0.8 + 34.0 * heave - 52.0 * stunAmt + 26.0 * dk - BITE_GAZE * lunge + 10.0 * coil - throwF * 0.3;
         setLocal(wx, NECK, self.rest, mul(rx(headPitch * 0.45), ry(headYaw * 0.4)));
-        setLocal(wx, SKULL, self.rest, mul3(rx(headPitch * 0.55), ry(headYaw * 0.6), rz(-1.8 * mathx.sinf(twoPi * ph) * m)));
+        setLocal(wx, SKULL, self.rest, mul3(rx(headPitch * 0.55), ry(headYaw * 0.6), rz(-1.8 * mathx.sinf(twoPi * ph) * m + (if (self.role == .slinger) @as(f32, 8) else 3) * art.glance(self.elapsed, self.seed) * (1 - m) * (1 - dk))));
 
         const swing = 22.0 * m;
         const lag = 0.125;
@@ -1199,13 +1216,15 @@ pub const Kobold = struct {
         var eR = elR;
         var abdL = abd;
         var abdR = abd;
-        var tiltL: f32 = 0;
-        var tiltR: f32 = 0;
+        const carry = 134.0 + 6.0 * mathx.sinf(self.phase * std.math.tau - 0.7) * self.moving;
+        var tiltL = carry;
+        var tiltR = 266.0 - carry;
         if (self.state == .chop) {
             const u = mathx.clampF(self.t / ZERK_CHOP, 0, 1);
             const active = anim.keyAt(&.{ .{ .t = 0, .v = 0 }, .{ .t = 0.36, .v = -145 }, .{ .t = 0.51, .v = -145, .ease = .hold }, .{ .t = 0.69, .v = -60, .ease = .accel }, .{ .t = 0.85, .v = -48, .ease = .decel }, .{ .t = 1, .v = 0 } }, u);
             const elbow = anim.keyAt(&.{ .{ .t = 0, .v = 24 }, .{ .t = 0.36, .v = 95 }, .{ .t = 0.51, .v = 95, .ease = .hold }, .{ .t = 0.69, .v = 18, .ease = .accel }, .{ .t = 0.85, .v = 16, .ease = .decel }, .{ .t = 1, .v = 24 } }, u);
-            const tilt = anim.keyAt(&.{ .{ .t = 0, .v = 0 }, .{ .t = 0.36, .v = 180 }, .{ .t = 0.51, .v = 180, .ease = .hold }, .{ .t = 0.69, .v = 200, .ease = .accel }, .{ .t = 0.85, .v = 214, .ease = .decel }, .{ .t = 1, .v = 0 } }, u);
+            const ready = if (self.chopLeftHand) tiltL else tiltR;
+            const tilt = anim.keyAt(&.{ .{ .t = 0, .v = ready }, .{ .t = 0.36, .v = 180 }, .{ .t = 0.51, .v = 180, .ease = .hold }, .{ .t = 0.69, .v = 200, .ease = .accel }, .{ .t = 0.85, .v = 214, .ease = .decel }, .{ .t = 1, .v = ready } }, u);
             const cross = anim.keyAt(&.{ .{ .t = 0, .v = abd }, .{ .t = 0.51, .v = abd, .ease = .hold }, .{ .t = 0.69, .v = -20, .ease = .accel }, .{ .t = 0.85, .v = -16, .ease = .decel }, .{ .t = 1, .v = abd } }, u);
             const off = anim.keyAt(&.{ .{ .t = 0, .v = 0 }, .{ .t = 0.42, .v = -65 }, .{ .t = 0.77, .v = -100 }, .{ .t = 1, .v = 0 } }, u);
             if (self.chopLeftHand) {
@@ -1255,7 +1274,7 @@ pub const Kobold = struct {
         setLocal(wx, SHR, self.rest, mul3(rx(aR - flail), ry(mathx.lerpF(6.0, 16.0, c)), rz(-abd * (1.0 - 0.4 * c) - 24.0 * stunAmt)));
         setLocal(wx, ELR, self.rest, rx(-eR - 22.0 * stunAmt));
         setLocal(wx, WRR, self.rest, rx(-10.0 - 16.0 * c));
-        setLocal(wx, KIT, self.rest, rx(mathx.lerpF(24.0, -18.0, c)));
+        setLocal(wx, KIT, self.rest, rl.math.matrixIdentity());
     }
 
     fn poseSlinger(self: *Kobold, wx: *[N]rl.Matrix, shL: f32, shR: f32, elL: f32, elR: f32, abd: f32, dk: f32, stunAmt: f32) void {
@@ -1313,14 +1332,10 @@ fn furInto(b: *Builder, a: rl.Vector3, bb: rl.Vector3, r: f32, n: i32, rng: *mat
         const c = mathx.addV(p, mathx.scaleV(dir, r * (1.0 + stand) - thick));
         const half = r * rng.range(0.30, 0.62) * (1.0 + stand);
         const lie = mathx.normV(mathx.addV(mathx.scaleV(axis, rng.range(0.6, 1.0)), mathx.scaleV(dir, rng.signed() * 0.45)));
-        b.addCapsule(
-            mathx.addV(c, mathx.scaleV(lie, -half)),
-            mathx.addV(c, mathx.scaleV(lie, half)),
-            thick,
-            thick * rng.range(0.45, 0.75),
-            6,
-            col,
-        );
+        const root = mathx.addV(c, mathx.scaleV(lie, -half));
+        const end = mathx.addV(c, mathx.scaleV(lie, half * 1.45));
+        const across = mathx.crossV(dir, axis);
+        art.plume(b, root, mathx.addV(c, mathx.scaleV(dir, thick * 1.3)), end, mathx.scaleV(across, thick * 1.4), col, mathx.lerpColor(col, FUR_LT, rng.range(0.2, 0.7)));
     }
 }
 
@@ -1328,6 +1343,28 @@ const SNOUT_LEN = 0.070;
 const SNOUT_DROP = 0.014;
 const JAW_PIVOT = v3(0, 0.020 * H, -0.006 * H);
 const GAPE_DEG: f32 = 34.0;
+
+const earSides = [_]f32{ -1, 1 };
+
+fn earRoot(side: f32) rl.Vector3 {
+    return v3(side * 0.041 * H, 0.028 * H, 0);
+}
+
+fn earTip(side: f32) rl.Vector3 {
+    return v3(side * 0.103 * H, (0.086 + side * 0.013) * H, -0.055 * H);
+}
+
+fn earMesh(side: f32) rl.Mesh {
+    var b = Builder.figure();
+    const tip = earTip(side);
+    const bend = v3(side * 0.069 * H, 0.026 * H, 0.004 * H);
+    const width = v3(-side * 0.024 * H, 0.043 * H, 0);
+    art.plume(&b, mathx.zero3, bend, tip, width, FUR_LT, FUR_DK);
+    art.plume(&b, v3(0, 0, 0.010 * H), mathx.addV(bend, v3(0, 0, 0.012 * H)), v3(tip.x * 0.86, tip.y * 0.84, tip.z * 0.54), mathx.scaleV(width, 0.58), MUZZLE, FUR_DK);
+    b.addBlob(v3(side * 0.014 * H, 0.005 * H, -0.002 * H), v3(0.023 * H, 0.019 * H, 0.017 * H), 5, 8, FUR);
+    art.plume(&b, v3(side * 0.006 * H, 0, 0), v3(side * 0.048 * H, -0.012 * H, 0), v3(side * 0.077 * H, -0.010 * H, -0.024 * H), v3(0, 0.011 * H, 0), FUR, FUR_LT);
+    return b.toMesh();
+}
 
 fn skullMesh() rl.Mesh {
     var b = Builder.figure();
@@ -1339,31 +1376,24 @@ fn skullMesh() rl.Mesh {
     for ([_]f32{ -1, 1 }) |side| {
         b.addBlob(v3(side * 0.044 * s, 0.016 * s, 0.022 * s), v3(0.024 * s, 0.026 * s, 0.030 * s), 6, 11, FUR);
     }
-    for ([_]f32{ -1, 1 }) |side| {
-        const tip = v3(side * 0.136 * s, (0.112 + side * 0.013) * s, -0.073 * s);
-        const bend = v3(side * 0.105 * s, 0.049 * s, -0.006 * s);
-        art.plume(&b, v3(side * 0.034 * s, 0.020 * s, 0), bend, tip, v3(-side * 0.022 * s, 0.041 * s, 0), FUR_LT, FUR_DK);
-        art.plume(&b, v3(side * 0.046 * s, 0.024 * s, 0.008 * s), bend, v3(tip.x * 0.91, tip.y * 0.85, tip.z * 0.60), v3(-side * 0.011 * s, 0.023 * s, 0), MUZZLE, FUR_DK);
-    }
     const noseZ = (0.040 + SNOUT_LEN) * s;
     b.addCapsule(v3(0, 0.024 * s, 0.040 * s), v3(0, 0.024 * s - SNOUT_DROP * s, noseZ), 0.040 * s, 0.030 * s, 9, MUZZLE);
     b.addCapsule(v3(0, 0.042 * s, 0.046 * s), v3(0, 0.036 * s - SNOUT_DROP * s, noseZ - 0.004 * s), 0.024 * s, 0.017 * s, 7, FUR_DK);
-    b.addBlob(v3(0, 0.028 * s - SNOUT_DROP * s, noseZ + 0.006 * s), v3(0.022 * s, 0.018 * s, 0.014 * s), 3, 7, NOSE);
+    b.addBlob(v3(0, 0.028 * s - SNOUT_DROP * s, noseZ + 0.006 * s), v3(0.022 * s, 0.018 * s, 0.014 * s), 7, 12, NOSE);
     for ([_]f32{ -1, 1 }) |side| {
         b.addBlob(v3(side * 0.020 * s, 0.008 * s - SNOUT_DROP * s * 0.5, noseZ - 0.030 * s), v3(0.0062 * s, 0.015 * s, 0.0062 * s), 2, 5, TOOTH);
         b.addBlob(v3(side * 0.015 * s, 0.012 * s - SNOUT_DROP * s * 0.5, noseZ - 0.014 * s), v3(0.0042 * s, 0.009 * s, 0.0042 * s), 2, 4, TOOTH);
     }
     for ([_]f32{ -1, 1 }) |side| {
-        b.addBlob(v3(side * 0.034 * s, 0.038 * s, 0.050 * s), v3(0.0210 * s, 0.0200 * s, 0.0140 * s), 3, 7, EYE);
+        b.addBlob(v3(side * 0.037 * s, 0.037 * s, 0.054 * s), v3(0.018 * s, 0.014 * s, 0.015 * s), 7, 12, EYE);
+        b.addBlob(v3(side * 0.035 * s, 0.036 * s, 0.067 * s), v3(0.005 * s, 0.010 * s, 0.004 * s), 5, 8, NOSE);
     }
     for ([_]f32{ -1, 1 }) |side| {
-        const lean: f32 = if (side < 0) 14.0 else -22.0;
-        const hgt: f32 = if (side < 0) 0.092 else 0.080;
-        const baseX = side * 0.036 * s;
-        const tipX = baseX + side * 0.024 * s + mathx.sinf(mathx.radians(lean)) * 0.016 * s;
-        const baseY = 0.036;
-        b.addBlob(v3((baseX + tipX) * 0.5, (baseY + hgt * 0.5) * s, -0.018 * s), v3(0.026 * s, hgt * 0.5 * s, 0.013 * s), 4, 7, FUR);
-        b.addBlob(v3((baseX + tipX) * 0.5, (baseY + hgt * 0.48) * s, -0.012 * s), v3(0.015 * s, hgt * 0.38 * s, 0.006 * s), 3, 6, EAR_IN);
+        const cheek = v3(side * 0.045 * s, 0.014 * s, 0.038 * s);
+        art.plume(&b, cheek, v3(side * 0.068 * s, 0.006 * s, 0.021 * s), v3(side * 0.090 * s, -0.016 * s, 0.003 * s), v3(0, 0.015 * s, 0), FUR_LT, FUR);
+        b.addCapsule(v3(side * 0.022 * s, 0.045 * s, 0.063 * s), v3(side * 0.055 * s, (0.056 + side * 0.003) * s, 0.045 * s), 0.006 * s, 0.010 * s, 8, FUR_DK);
+        b.addBlob(v3(side * 0.012 * s, 0.029 * s - SNOUT_DROP * s, noseZ + 0.016 * s), v3(0.006 * s, 0.004 * s, 0.004 * s), 5, 8, NOSE);
+        b.addCapsule(v3(side * 0.026 * s, 0.015 * s - SNOUT_DROP * s, noseZ - 0.016 * s), v3(side * 0.032 * s, -0.009 * s - SNOUT_DROP * s, noseZ - 0.011 * s), 0.006 * s, 0.0018 * s, 7, TOOTH);
     }
     furInto(&b, v3(-0.036 * s, 0.004 * s, -0.026 * s), v3(0.036 * s, 0.004 * s, -0.026 * s), 0.040 * s, 16, &rng, FUR, STAND_MANE);
     for ([_]f32{ -1, 1 }) |side| {
@@ -1423,6 +1453,11 @@ fn loinMesh(r: Role) rl.Mesh {
     b.setMat(.leather);
     b.addCapsule(v3(-0.077 * H, 0.023 * H, 0.113 * H), v3(-0.093 * H, -0.115 * H, 0.136 * H), 0.014 * H, 0.011 * H, 7, HIDE);
     b.addBlob(v3(-0.076 * H, 0.021 * H, 0.119 * H), v3(0.026 * H, 0.020 * H, 0.012 * H), 6, 10, HIDE_LT);
+    for (0..3) |j| {
+        const u = @as(f32, @floatFromInt(j));
+        const x = 0.026 + 0.033 * u;
+        b.addCapsule(v3(x * H, 0.018 * H, (0.128 - 0.009 * u) * H), v3((x + 0.013) * H, (-0.062 + 0.014 * u) * H, (0.154 - 0.008 * u) * H), 0.013 * H, 0.005 * H, 7, TOOTH);
+    }
     return b.toMesh();
 }
 
@@ -1474,7 +1509,8 @@ fn lumbarMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0x10BA);
     const s = H;
-    b.addCapsule(v3(0, -0.030 * s, -0.004 * s), v3(0, 0.058 * s, -0.004 * s), 0.091 * s, 0.112 * s, 12, FUR);
+    b.addCapsule(v3(0, -0.030 * s, -0.004 * s), v3(0, 0.058 * s, -0.004 * s), 0.109 * s, 0.128 * s, 16, FUR);
+    art.mottled(&b, v3(0, 0.008 * s, 0.065 * s), v3(0.083 * s, 0.114 * s, 0.062 * s), 11, 17, FUR, FUR_LT, 6);
     furInto(&b, v3(0, 0.014 * s, -0.062 * s), v3(0, 0.100 * s, -0.062 * s), 0.064 * s, 22, &rng, FUR_DK, STAND_PELT);
     return b.toMesh();
 }
@@ -1732,6 +1768,7 @@ pub const Model = struct {
     offAxe: rl.Mesh,
     emptySling: rl.Mesh,
     jaw: rl.Mesh,
+    ear: [2]rl.Mesh,
     robe: rl.Mesh,
     skirt: rl.Mesh,
     hat: rl.Mesh,
@@ -1749,6 +1786,7 @@ pub const Model = struct {
             .offAxe = axeMesh(0xA7E2, -1),
             .emptySling = slingMesh(false),
             .jaw = jawMesh(),
+            .ear = .{ earMesh(earSides[0]), earMesh(earSides[1]) },
             .robe = robeMesh(false),
             .skirt = robeMesh(true),
             .hat = hatMesh(),
@@ -1766,11 +1804,14 @@ pub const Model = struct {
             rl.drawMesh(self.mesh[i], self.mat, k.xf[i]);
         }
         rl.drawMesh(self.jaw, self.mat, k.jawXf);
+        for (self.ear, k.earXf) |mesh, xf| rl.drawMesh(mesh, self.mat, xf);
         for (0..TAIL_N) |i| rl.drawMesh(self.tail[i], self.mat, k.tailXf[i]);
-        rl.drawMesh(self.loin[@intFromEnum(k.role)], self.mat, k.xf[ROOT]);
+        const floor = k.pos.y + foe.rigSink(0.4, k.scale, k.fade);
+        const loin = foe.floorDrape(k.xf[ROOT], floor, 0.169 * H, 0.22 * H);
+        rl.drawMesh(self.loin[@intFromEnum(k.role)], self.mat, loin);
         if (k.role == .priest) {
             rl.drawMesh(self.robe, self.mat, k.xf[CHEST]);
-            rl.drawMesh(self.skirt, self.mat, k.xf[ROOT]);
+            rl.drawMesh(self.skirt, self.mat, foe.floorDrape(k.xf[ROOT], floor, 0.237 * H, 0.23 * H));
             rl.drawMesh(self.hat, self.mat, k.xf[SKULL]);
         }
         rl.drawMesh(if (k.role == .slinger and k.state != .whirl) self.emptySling else self.kit[@intFromEnum(k.role)], self.mat, k.xf[KIT]);
@@ -1855,7 +1896,7 @@ pub const Warband = struct {
         bounds: f32,
         blade: foe.Blade,
         ctx: anytype,
-        comptime loose: fn (@TypeOf(ctx), rl.Vector3) void,
+        comptime loose: fn (@TypeOf(ctx), rl.Vector3, *const foe.Threat) void,
     ) ?foe.Blow {
         for (self.live()) |*k| {
             if (k.role != .priest) continue;
@@ -1866,7 +1907,7 @@ pub const Warband = struct {
             const aim = k.threat.aim(hero);
             switch (k.update(dt, aim, bounds, blade)) {
                 .none => {},
-                .sling => |from| loose(ctx, from),
+                .sling => |from| loose(ctx, from, &k.threat),
                 .healed => {
                     if (self.neediestIdx(k.pos)) |ti| {
                         if (self.band[ti].vit.heal(HEAL_AMT) > 0) {
@@ -1926,6 +1967,33 @@ pub const Warband = struct {
     }
 };
 
+
+test "kobold ears swivel independently on the skull and fold back under strain" {
+    for (SPEC) |row| {
+        var k = Kobold.spawnAs(row.role, v3(2, 1, -3), 1.25, 1.4, 0.73);
+        var lo: f32 = 1;
+        var hi: f32 = -1;
+        for (0..121) |frame| {
+            k.elapsed = @as(f32, @floatFromInt(frame)) / 30;
+            k.pose();
+            const inverse = rl.math.matrixInvert(k.xf[SKULL]);
+            var heights: [2]f32 = undefined;
+            for (earSides, k.earXf, 0..) |side, xf, i| {
+                const local = mul(xf, inverse);
+                try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(local, mathx.zero3), earRoot(side))) < 0.0001);
+                heights[i] = foe.markOn(local, earTip(side)).y;
+            }
+            lo = @min(lo, heights[0] - heights[1]);
+            hi = @max(hi, heights[0] - heights[1]);
+        }
+        try std.testing.expect(hi - lo > 0.03 * H);
+        k.poseEars(0, 1);
+        for (earSides, k.earXf) |side, xf| {
+            const local = mul(xf, rl.math.matrixInvert(k.xf[SKULL]));
+            try std.testing.expect(foe.markOn(local, earTip(side)).z < -0.105 * H);
+        }
+    }
+}
 
 test "the role table, the enum and the map's foe kinds agree" {
     try std.testing.expectEqual(Role.berserker, roleOf(.berserker).?);
@@ -2120,6 +2188,19 @@ test "berserker axes reach the chosen range and the step is stable across frame 
                 try std.testing.expectApproxEqAbs(ZERK_STEP, k.pos.z, 0.002);
             }
         }
+    }
+}
+
+test "carried axes and staff project forward clear of the forearms" {
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |size| {
+        const k = Kobold.spawnAs(.berserker, mathx.zero3, 0, size, 0.35);
+        for ([_]bool{ true, false }) |left| {
+            const hand = foe.markOn(k.xf[if (left) WRL else WRR], gripAt(H));
+            for (k.axeEdge(left)) |p| try std.testing.expect(p.z > hand.z + 0.06 * H * size);
+        }
+        const priest = Kobold.spawnAs(.priest, mathx.zero3, 0, size, 0.35);
+        const palm = foe.markOn(priest.xf[WRR], gripAt(H));
+        try std.testing.expect(priest.staffTop().z > palm.z + 0.07 * H * size);
     }
 }
 

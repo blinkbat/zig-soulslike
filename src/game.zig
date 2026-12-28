@@ -143,7 +143,7 @@ const HERO_R = foemod.HERO_R;
 
 const MAX_ARROWS = 24;
 const MAX_SHAFTS = 12;
-pub const HERO_CENTER_Y = 1.0;
+pub const HERO_CENTER_Y = archermod.HERO_CENTER_Y;
 
 const COLLIDE_RATE = 11.0;
 
@@ -1050,23 +1050,29 @@ comptime {
     }
 }
 
-test "EVERY FOE_GROUPS ROW IS ACTUALLY UPDATED BY `run` — a row nothing drives is a creature standing still" {
+fn groupUpdates(comptime field: []const u8, body: []const u8) usize {
+    const billed = std.mem.count(u8, body, "billGroup(g, \"" ++ field ++ "\"");
+    const grouped = std.mem.count(u8, body, "g." ++ field ++ ".update(");
+    const perMember = if (comptime memberOf(field) == archermod.Archer) std.mem.count(u8, body, "a.updateAimed(") else 0;
+    return billed + grouped + perMember;
+}
+
+test "every group updates once before gas and bombs, then deaths are counted" {
     const src = try worldfmt.readForTest(std.testing.allocator, SRC, worldfmt.SRC_CAP);
     defer std.testing.allocator.free(src);
-    var missing: usize = 0;
+    const start = std.mem.indexOf(u8, src, "\npub fn run(") orelse return error.TestUnexpectedResult;
+    const end = std.mem.indexOfPos(u8, src, start, "\n}") orelse return error.TestUnexpectedResult;
+    const body = src[start..end];
+    const ring = std.mem.indexOf(u8, body, "tickBombs(g, dt);") orelse return error.TestUnexpectedResult;
+    const gas = std.mem.indexOf(u8, body, "tickBoltGas(g, dt);") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOfPos(u8, body, @max(ring, gas), "anyFoeDied(g)") != null);
     inline for (FOE_GROUPS) |gr| {
-        const byGroup = "g." ++ gr.field ++ ".update(";
-        const byBody = "g." ++ gr.field ++ ".live()";
-        const byBill = "billGroup(g, \"" ++ gr.field ++ "\"";
-        if (std.mem.indexOf(u8, src, byGroup) == null and std.mem.indexOf(u8, src, byBody) == null and
-            std.mem.indexOf(u8, src, byBill) == null)
-        {
-            std.debug.print("  FOE_GROUPS row `{s}` is never driven by run — no `{s}`, no `{s}` and no `{s}` in game.zig\n", .{ gr.field, byGroup, byBody, byBill });
-            missing += 1;
+        if (groupUpdates(gr.field, body[0..@min(ring, gas)]) != 1 or groupUpdates(gr.field, body) != 1) {
+            std.debug.print("  {s} needs one update before gas and bombs\n", .{gr.field});
+            return error.TestUnexpectedResult;
         }
     }
-    try std.testing.expectEqual(@as(usize, 0), missing);
-    std.debug.print("\n  all {d} foe groups are driven from run\n", .{FOE_GROUPS.len});
+    try std.testing.expectEqual(@as(usize, 0), groupUpdates("warrens", "for (g.warrens.live()) |*d| {}"));
 }
 
 /// A creature whose rig may NOT skip its chain, and why. `foe.posed` is a per-file line, so nothing but this reads whether a new creature took it.
@@ -1100,30 +1106,6 @@ test "EVERY CREATURE'S RIG IS CULLABLE — `foe.posed` at the head of its `pose`
     }
     try std.testing.expectEqual(@as(usize, 0), missing);
     std.debug.print("  {d} of {d} foe groups skip the chain when nothing can see them ({d} excused)\n", .{ culled, FOE_GROUPS.len, NO_POSE_CULL.len });
-}
-
-test "EVERY GROUP IS DRIVEN — placement, draw, gate and settle come free off the fold, and the UPDATE does not" {
-    // The `inline for (FOE_GROUPS)` folds spawn a new group, draw it, gate its feet and shoulder it apart, so a row added without a hand-written update is a cohort that stands on the map and never moves.
-    const src = try worldfmt.readForTest(std.testing.allocator, SRC, worldfmt.SRC_CAP);
-    defer std.testing.allocator.free(src);
-    var missing: usize = 0;
-    var bespoke: usize = 0;
-    inline for (FOE_GROUPS) |gr| {
-        const billed = std.mem.indexOf(u8, src, "billGroup(g, \"" ++ gr.field ++ "\"") != null;
-        const grouped = std.mem.indexOf(u8, src, "g." ++ gr.field ++ ".update(") != null;
-        // The archers step per member, because a loose arrow is the group's business and the blow is not.
-        const perMember = std.mem.indexOf(u8, src, "g." ++ gr.field ++ ".live()) |*") != null;
-        if (!billed and !grouped) {
-            if (perMember) {
-                bespoke += 1;
-            } else {
-                std.debug.print("\n  `{s}` is in FOE_GROUPS and nothing in game.zig updates it — it will stand still\n", .{gr.field});
-                missing += 1;
-            }
-        }
-    }
-    try std.testing.expectEqual(@as(usize, 0), missing);
-    std.debug.print("  all {d} foe groups driven — {d} stepped per member\n", .{ FOE_GROUPS.len, bespoke });
 }
 
 /// Seated by a call that writes the WHOLE struct rather than by a plain `g.<field> =`, with the call named so the next reader can check it still does that.
@@ -1219,7 +1201,7 @@ test "A UNIT WALKS ITS ORDERS — every creature that takes them, not just the o
     try std.testing.expect(homiest < 0.35);
 }
 
-fn callUpdate(f: anytype, dt: f32, hero: rl.Vector3, bounds: f32) void {
+pub fn callUpdate(f: anytype, dt: f32, hero: rl.Vector3, bounds: f32) void {
     const P = @typeInfo(@TypeOf(@TypeOf(f.*).update)).@"fn".params;
     if (P.len == 5) {
         _ = f.update(dt, hero, bounds, .{});
@@ -1230,6 +1212,7 @@ fn callUpdate(f: anytype, dt: f32, hero: rl.Vector3, bounds: f32) void {
 
 /// Eighteen bones that are NOT the hero's scaffold, so the arm indices mean nothing on them.
 const NOT_ON_SCAFFOLD = [_]struct { field: []const u8, why: []const u8 }{
+    .{ .field = "bed", .why = "the Slumber Bloom carries six gills and nine petals" },
     .{ .field = "clatter", .why = "the skitterer walks on its ribs — a keel and six rib pairs happen to make eighteen" },
 };
 
@@ -1687,7 +1670,7 @@ fn foePlacementStamp(m: *const worldfmt.Map) u64 {
     h.update(std.mem.asBytes(&m.nfoes));
     for (m.foes[0..m.nfoes]) |f| {
         h.update(std.mem.asBytes(&f));
-        const y = m.heightAt(f.x, f.z);
+        const y = caves.homeY(m, f.x, f.z, f.under);
         h.update(std.mem.asBytes(&y));
     }
     h.update(std.mem.asBytes(&foestat.mult));
@@ -1705,7 +1688,7 @@ fn eachTarget(g: *const Game, ctx: anytype, comptime visit: anytype) void {
 
 fn groupCap(comptime field: []const u8) usize {
     const G = @FieldType(Game, field);
-    const Member = @typeInfo(@typeInfo(@TypeOf(G.live)).@"fn".return_type.?).pointer.child;
+    const Member = memberOf(field);
     for (@typeInfo(G).@"struct".fields) |f| {
         const info = @typeInfo(f.type);
         if (info == .array and info.array.child == Member) return info.array.len;
@@ -2642,6 +2625,7 @@ fn holdInRoom(m: *const worldfmt.Map, shut: []const bool, was: rl.Vector3, under
 }
 
 fn holdIn(g: *const Game, was: rl.Vector3, p: rl.Vector3, r: f32) rl.Vector3 {
+    if (g.map.narenas == 0) return p;
     return holdInRoom(&g.map, &g.arenaShut, was, g.env.underground(was.x, was.z, was.y), p, r);
 }
 
@@ -2821,7 +2805,7 @@ test "THE ROLL OBEYS THE GROUND — a committed move may not take him up what a 
     try std.testing.expect(rise > 4.0);
 
     const was = v3(-0.30, 0, 0);
-    const step = heromod.ROLL_DIST / (0.70 * 0.5 * 1.42) / 60.0;
+    const step = heromod.rollSpeed(0) / 60.0;
     const raw = v3(was.x + step, 0, was.z);
     try std.testing.expect(raw.x > was.x);
     const walked = gatedXZ(e, was, raw, false);
@@ -2901,7 +2885,7 @@ fn drawCasters(g: *Game, cull: envmod.Cull) void {
     if (shows(g, .props)) g.env.drawProps(cull);
     if (shows(g, .interact)) {
         g.chests.draw(cull, drawFar(g));
-        if (cull == .view) g.chests.drawGlow(&g.scene);
+        if (cull == .view) g.chests.drawGlow(&g.scene, cull, drawFar(g));
     }
     g.hero.drawRoots();
     const fade = heroFade(g);
@@ -3044,32 +3028,58 @@ fn forwardPoint(g: *const Game, reach: f32) rl.Vector3 {
     return mathx.addV(heroAimPoint(g), mathx.scaleV(mathx.headingDir(g.hero.facing), reach));
 }
 
-fn spawnArrow(g: *Game, from: rl.Vector3, target: rl.Vector3) void {
-    poolPut(g, archermod.launchArrow(from, target));
+fn shotPoint(g: *const Game, target: foemod.ShotTarget) ?rl.Vector3 {
+    switch (target) {
+        .hero => return heroAimPoint(g),
+        .spirit => {
+            const w = g.pack.firstConst() orelse return null;
+            return if (foemod.corporeal(w)) w.centerWorld() else null;
+        },
+        .foe => |pick| inline for (FOE_GROUPS, 0..) |gr, gi| {
+            if (gi == pick.group) {
+                const live = @field(g, gr.field).liveConst();
+                if (pick.idx >= live.len) return null;
+                const f = &live[pick.idx];
+                return if (foemod.corporeal(f) and !disguised(f)) f.centerWorld() else null;
+            }
+        },
+    }
+    return null;
 }
 
-pub fn spawnClump(g: *Game, from: rl.Vector3) void {
-    poolPut(g, archermod.launchShaft(from, heroAimPoint(g), koboldmod.CLUMP_SPEED, koboldmod.CLUMP_HIT, true, .clump));
+fn spawnEnemyShot(g: *Game, from: rl.Vector3, th: *const foemod.Threat, shot: archermod.Shot) void {
+    const target = th.shotTarget() orelse return;
+    var at = shotPoint(g, target) orelse return;
+    if (shot == .rock and target == .hero) at.y = g.hero.pos.y + 0.3;
+    fireEnemyShot(g, from, target, at, shot);
 }
 
-pub fn spawnVenom(g: *Game, from: rl.Vector3) void {
-    poolPut(g, archermod.launchShaft(from, heroAimPoint(g), broodmod.SPIT_SPEED, broodmod.M_SPIT_HIT, true, .venom));
+fn fireEnemyShot(g: *Game, from: rl.Vector3, target: foemod.ShotTarget, at: rl.Vector3, shot: archermod.Shot) void {
+    var a = switch (shot) {
+        .arrow => archermod.launchArrow(from, at),
+        .clump => archermod.launchShaft(from, at, koboldmod.CLUMP_SPEED, koboldmod.CLUMP_HIT, true, shot),
+        .venom => archermod.launchShaft(from, at, broodmod.SPIT_SPEED, broodmod.M_SPIT_HIT, true, shot),
+        .spark => archermod.launchShaft(from, at, hollowmod.SPARK_SPEED, hollowmod.SPARK_HIT, true, shot),
+        .wisp => archermod.launchShaft(from, at, shademod.WISP_SPEED, shademod.MOVES[shademod.WISP].hit, true, shot),
+        .emberball => archermod.launchShaft(from, at, magemod.EMBER_SPEED, magemod.EMBER_HIT, true, shot),
+        .sac => archermod.launchShaft(from, at, golemmod.SAC_SPEED, golemmod.SAC_HIT, true, shot),
+        .rock => archermod.launchShaft(from, at, delvermod.ROCK_SPEED, delvermod.ROCK_HIT, true, shot),
+        else => unreachable,
+    };
+    a.target = target;
+    poolPut(g, a);
 }
 
-fn spawnSpark(g: *Game, from: rl.Vector3) void {
-    poolPut(g, archermod.launchShaft(from, heroAimPoint(g), hollowmod.SPARK_SPEED, hollowmod.SPARK_HIT, true, .spark));
+pub fn spawnClump(g: *Game, from: rl.Vector3, th: *const foemod.Threat) void {
+    spawnEnemyShot(g, from, th, .clump);
 }
 
-pub fn spawnWisp(g: *Game, from: rl.Vector3) void {
-    poolPut(g, archermod.launchShaft(from, heroAimPoint(g), shademod.WISP_SPEED, shademod.MOVES[shademod.WISP].hit, true, .wisp));
+pub fn spawnVenom(g: *Game, from: rl.Vector3, th: *const foemod.Threat) void {
+    spawnEnemyShot(g, from, th, .venom);
 }
 
-fn spawnEmber(g: *Game, from: rl.Vector3) void {
-    poolPut(g, archermod.launchShaft(from, heroAimPoint(g), magemod.EMBER_SPEED, magemod.EMBER_HIT, true, .emberball));
-}
-
-fn spawnSac(g: *Game, from: rl.Vector3) void {
-    poolPut(g, archermod.launchShaft(from, heroAimPoint(g), golemmod.SAC_SPEED, golemmod.SAC_HIT, true, .sac));
+pub fn spawnWisp(g: *Game, from: rl.Vector3, th: *const foemod.Threat) void {
+    spawnEnemyShot(g, from, th, .wisp);
 }
 
 fn applyYank(g: *Game, h: foemod.Blow, out: combat.HitOutcome) void {
@@ -3201,9 +3211,31 @@ pub fn flyingPointForShot(g: *Game, kind: archermod.Shot) ?rl.Vector3 {
     return null;
 }
 
+fn tickRestingShaft(ar: *archermod.Arrow, dt: f32) bool {
+    if (!ar.stuck) return false;
+    _ = archermod.stepShaft(ar, 0, &.{}, dt);
+    return true;
+}
+
 fn flyArrow(g: *Game, ar: *archermod.Arrow, dt: f32) void {
     ar.hit = false;
-    archermod.stepArrow(ar, g.hero.pos, heroCenterY(g), g.env.floorUnder(ar.pos), g.hero.iFramed(), arrowCover(g, ar, dt), dt);
+    if (tickRestingShaft(ar, dt)) return;
+    const from = ar.pos;
+    const floor = g.env.floorUnder(from);
+    const cover = arrowCover(g, ar, dt);
+    const point = if (ar.lostTarget) null else shotPoint(g, ar.target);
+    if (point) |at| {
+        archermod.stepArrow(ar, at, at.y, floor, ar.target == .hero and g.hero.iFramed(), cover, dt);
+    } else {
+        ar.lostTarget = true;
+        _ = archermod.stepShaft(ar, floor, cover, dt);
+    }
+    if ((!ar.stuck or justLanded(ar)) and ar.live and g.env.shotHitsRock(from, ar.pos)) {
+        ar.pos = from;
+        ar.hit = false;
+        ar.bounced = false;
+        archermod.plantShaft(ar);
+    }
 }
 
 pub fn stepAirForShot(g: *Game, dt: f32) void {
@@ -4038,13 +4070,13 @@ fn hidePickups(g: *Game) void {
     for (g.pickups.mappedOnes(), 0..) |*p, i| g.env.setPickupDraw(i, p.sizeLeft(), p.spent());
 }
 
-fn drawDrops(g: *Game) void {
+fn drawDrops(g: *Game, view: *const envmod.View) void {
     const mdl = g.env.pickupModel();
     for (g.pickups.droppedOnes()) |*p| {
         if (p.spent()) continue;
         const left = p.sizeLeft();
         const s = p.scale * left;
-        if (s <= 0.001) continue;
+        if (s <= 0.001 or view.outside(p.pos) > propsmod.info(.pickup).bound * s) continue;
         const thin = left < 1.0;
         if (thin) g.scene.beginFade(left);
         rl.drawModelEx(mdl, p.pos, v3(0, 1, 0), p.yaw, v3(s, s, s), rl.Color.white);
@@ -4108,7 +4140,6 @@ fn billDeaths(g: *Game) void {
 
 fn tickTriggers(g: *Game, dt: f32) void {
     g.nNpcPos = g.folk.positions(&g.map, &g.npcPos).len;
-    billDeaths(g);
     const world = triggerWorld(g);
     markWards(g, world.alive, dt);
     const want = g.trig.tick(&g.map, world, dt, g.talk.active() or g.rest.active()) orelse return;
@@ -4384,6 +4415,11 @@ const SaveShot = enum { withShot, noShot };
 fn saveNow(g: *Game, shot: SaveShot) void {
     if (editormod.Editor.sparring()) return;
     if (!g.ownsSlot and !savemod.onDevShelf()) return;
+    if (!savemod.canWriteMap(saveMap(g))) {
+        g.shotOwed = false;
+        std.debug.print("SAVE FAILED: a slot cannot reopen {s}\n", .{saveMap(g)});
+        return;
+    }
     snapBosses(g);
     savemod.writeAsync(g.slot, slotOf(g));
     if (shot == .withShot) g.shotOwed = true;
@@ -4621,7 +4657,7 @@ comptime {
     std.debug.assert(dropsmod.MAX_PER_BODY == pickupmod.DROP_MAX);
 }
 
-const RootPick = struct { group: usize, idx: usize };
+const RootPick = foemod.Pick;
 fn rootVictim(g: *const Game, at: rl.Vector3) ?RootPick {
     const locked = activeLock(g);
     var pick: ?RootPick = null;
@@ -4898,14 +4934,17 @@ fn rayFoeDist(g: *const Game, origin: rl.Vector3, dir: rl.Vector3) ?f32 {
 
 fn stepShafts(g: *Game, dt: f32) void {
     for (&g.shafts) |*ar| {
-        if (!ar.live) continue;
+        if (!ar.live or tickRestingShaft(ar, dt)) continue;
         const from = ar.pos;
         const seg = archermod.stepShaft(ar, g.env.floorUnder(ar.pos), arrowCover(g, ar, dt), dt) orelse {
+            if (justLanded(ar) and g.env.shotHitsRock(from, ar.pos)) ar.pos = from;
             planted(g, ar, true);
             continue;
         };
         // ROCK STOPS A SHAFT: the wall of a passage is not a solid, so the sweep has to ask the stone itself.
-        if (g.env.rockBetween(from, ar.pos)) {
+        if (g.env.shotHitsRock(from, ar.pos)) {
+            ar.pos = from;
+            ar.bounced = false;
             archermod.plantShaft(ar);
             planted(g, ar, true);
             continue;
@@ -5023,20 +5062,18 @@ fn markThreat(g: *Game, dt: f32) void {
             f.threat.at = mine orelse g.hero.pos;
             f.threat.charmed = f.vit.ailOn(.charm);
             f.threat.confused = f.vit.ailOn(.confusion);
+            f.threat.pick = null;
             if (M == leechmod.Leechfly) f.feedTarget = null;
             if (f.threat.charmed or f.threat.confused) {
                 if (nearestOther(g, f.pos, TURN_R)) |o| {
                     if (M == leechmod.Leechfly) f.feedTarget = o.vit;
                     f.threat.atFoe = o.at;
+                    f.threat.pick = o.pick;
                     f.threat.distFoe = o.dist;
-                    f.threat.hasFoe = true;
                 } else {
                     f.threat.atFoe = f.pos;
                     f.threat.distFoe = 0;
-                    f.threat.hasFoe = false;
                 }
-            } else {
-                f.threat.hasFoe = false;
             }
             f.threat.tick(
                 dt,
@@ -5050,17 +5087,17 @@ fn markThreat(g: *Game, dt: f32) void {
 
 const TURN_R: f32 = 22.0;
 
-const Nearest = struct { at: rl.Vector3, dist: f32, vit: *combat.Vitals };
+const Nearest = struct { at: rl.Vector3, dist: f32, vit: *combat.Vitals, pick: RootPick };
 
 fn nearestOther(g: *Game, from: rl.Vector3, r: f32) ?Nearest {
     var best: ?Nearest = null;
-    inline for (FOE_GROUPS) |gr| {
-        for (@field(g, gr.field).live()) |*o| {
+    inline for (FOE_GROUPS, 0..) |gr, gi| {
+        for (@field(g, gr.field).live(), 0..) |*o, i| {
             if (!foemod.corporeal(o) or disguised(o)) continue;
             if (o.pos.x == from.x and o.pos.z == from.z) continue;
             const d = mathx.distXZ(from, o.pos);
             if (d > r) continue;
-            if (best == null or d < best.?.dist) best = .{ .at = o.lockPoint(), .dist = d, .vit = &o.vit };
+            if (best == null or d < best.?.dist) best = .{ .at = o.pos, .dist = d, .vit = &o.vit, .pick = .{ .group = gi, .idx = i } };
         }
     }
     return best;
@@ -5072,17 +5109,7 @@ fn spendTurnedBlows(g: *Game) void {
     for (blows) |b| {
         const at = b.at;
         if (mathx.dist2XZ(at, b.from) < TURNED_SELF * TURNED_SELF) continue;
-        if (pierceFoes(g, .{
-            .active = true,
-            .pierce = true,
-            .r = TURNED_R,
-            .a = at,
-            .b = at,
-            .a0 = at,
-            .b0 = at,
-            .hit = b.hit,
-            .by = .foe,
-        })) {
+        if (shotDamage(g, .{ .foe = b.pick }, b.from, b.hit, false, false) == .taken) {
             sfx.playAt(.hit_light, 0.7);
         }
     }
@@ -5427,40 +5454,113 @@ fn splashOf(g: *Game, ar: *const archermod.Arrow) void {
             g.cluster.spawnCloud(ground);
         },
         .powder => powderBurst(g, ground),
-        .rock => rockBurst(g, ground),
-        .acorn => acornBurst(g, ground),
+        .rock, .acorn => groundBurst(g, ground, ar),
         // Nothing on landing: `planted` has already lit the fuse.
         .bomb => {},
         .arrow, .firearrow, .wisp, .crock, .spark => {},
     }
 }
 
-/// THE DELVER'S STONE COMES DOWN: a ring about where it lands, billed once whether it met him in the air or on the ground (`detonates`).
-fn rockBurst(g: *Game, ground: rl.Vector3) void {
-    sfx.world(.ogre_slam, ground);
-    g.rig.addShake(SHAKE_HIT_HEAVY);
-    g.hero.dustPuff(ground, delvermod.ROCK_SPLASH_R, foemod.DUST, g.hero.casts);
-    if (g.hero.iFramed()) return;
-    if (mathx.distXZ(ground, g.hero.pos) > delvermod.ROCK_SPLASH_R + HERO_R) return;
-    _ = heroTakes(g, .{ .hit = delvermod.ROCK_HIT, .from = ground }, true, true);
+fn groundBurst(g: *Game, ground: rl.Vector3, ar: *const archermod.Arrow) void {
+    const heavy = ar.shot == .rock;
+    const radius = if (heavy) delvermod.ROCK_SPLASH_R else entmod.ACORN_SPLASH_R;
+    sfx.world(if (heavy) .ogre_slam else .wood_hit, ground);
+    g.rig.addShake(if (heavy) SHAKE_HIT_HEAVY else SHAKE_HIT_LIGHT);
+    g.hero.dustPuff(ground, radius, foemod.DUST, g.hero.casts);
+    if (ar.lostTarget) return;
+    const at = shotPoint(g, ar.target) orelse return;
+    if (ar.target == .hero and g.hero.iFramed()) return;
+    if (mathx.distXZ(ground, at) > radius + HERO_R) return;
+    _ = shotDamage(g, ar.target, ground, ar.blow, heavy, true);
 }
 
-/// A NUT COMES DOWN AND CRACKS: a small ring where it lands, billed once, in the air or on the ground (`detonates`).
-fn acornBurst(g: *Game, ground: rl.Vector3) void {
-    sfx.world(.wood_hit, ground);
-    g.rig.addShake(SHAKE_HIT_LIGHT);
-    g.hero.dustPuff(ground, entmod.ACORN_SPLASH_R, foemod.DUST, g.hero.casts);
-    if (g.hero.iFramed()) return;
-    if (mathx.distXZ(ground, g.hero.pos) > entmod.ACORN_SPLASH_R + HERO_R) return;
-    _ = heroTakes(g, .{ .hit = entmod.ACORN_HIT, .from = ground }, false, true);
+fn spawnAcorn(g: *Game, toss: entmod.Toss, th: *const foemod.Threat) void {
+    var a = archermod.launchShaft(toss.from, toss.at, entmod.ACORN_SPEED, entmod.ACORN_HIT, true, .acorn);
+    a.target = th.shotTarget() orelse return;
+    poolPut(g, a);
 }
 
-fn spawnAcorn(g: *Game, toss: entmod.Toss) void {
-    poolPut(g, archermod.launchShaft(toss.from, toss.at, entmod.ACORN_SPEED, entmod.ACORN_HIT, true, .acorn));
+fn shotDamage(g: *Game, target: foemod.ShotTarget, from: rl.Vector3, hit: combat.Hit, heavy: bool, voice: bool) combat.HitOutcome {
+    switch (target) {
+        .hero => return if (g.hero.dead) .ignored else heroTakes(g, .{ .hit = hit, .from = from }, heavy, voice),
+        .spirit => return spiritTakes(g, .{ .hit = hit, .from = from, .on = .spirit }, heavy),
+        .foe => |pick| inline for (FOE_GROUPS, 0..) |gr, gi| {
+            if (gi == pick.group) {
+                const live = @field(g, gr.field).live();
+                if (pick.idx >= live.len) return .ignored;
+                const at = shotPoint(g, target) orelse return .ignored;
+                const f = &live[pick.idx];
+                var blade = foemod.shaftFrom(from, at, f.hurtRadius(), f.facing, hit);
+                blade.by = .foe;
+                blade.r = TURNED_R;
+                const struck = foemod.pierceGroup(live[pick.idx..][0..1], blade);
+                return if (struck) .taken else .ignored;
+            }
+        },
+    }
+    return .ignored;
 }
 
-fn spawnRock(g: *Game, from: rl.Vector3) void {
-    poolPut(g, archermod.launchShaft(from, mathx.addV(g.hero.pos, v3(0, 0.3, 0)), delvermod.ROCK_SPEED, delvermod.ROCK_HIT, true, .rock));
+test "enemy shots keep the selected wolf or foe after release and never fall back to the hero" {
+    const g = try std.testing.allocator.create(Game);
+    defer std.testing.allocator.destroy(g);
+    envmod.blankForTest(&g.env);
+    clearOrdnance(g);
+    g.hero.pos = v3(0, 0, -8);
+    g.pack = .{};
+    try std.testing.expect(g.pack.call(v3(0, 0, 8), 0));
+    const from = v3(0, 1.5, 0);
+    var th = foemod.Threat{ .on = .spirit, .hasSpirit = true };
+    spawnEnemyShot(g, from, &th, .arrow);
+    const a = &g.arrows[0];
+    th.on = .hero;
+    try std.testing.expect(a.target == .spirit and a.vel.z > 0);
+    for (0..90) |_| {
+        flyArrow(g, a, 1.0 / 60.0);
+        if (a.hit) break;
+    }
+    try std.testing.expect(a.hit);
+    const hp = g.pack.firstConst().?.vit.hp;
+    _ = shotDamage(g, a.target, from, a.blow, false, false);
+    try std.testing.expect(g.pack.firstConst().?.vit.hp < hp);
+    g.pack.clear();
+    try std.testing.expect(shotPoint(g, a.target) == null);
+
+    const gi = comptime for (FOE_GROUPS, 0..) |gr, i| {
+        if (gr.kind == .archer) break i;
+    } else unreachable;
+    g.line.n = 1;
+    g.line.archers[0] = archermod.Archer.spawn(v3(7, 0, 0), 0, 1, 0.2);
+    th = .{ .on = .foe, .pick = .{ .group = gi, .idx = 0 } };
+    spawnEnemyShot(g, from, &th, .arrow);
+    const b = &g.arrows[1];
+    try std.testing.expect(b.target == .foe and b.vel.x > 0);
+    const before = g.line.archers[0].vit.hp;
+    try std.testing.expectEqual(combat.HitOutcome.taken, shotDamage(g, b.target, from, b.blow, false, false));
+    try std.testing.expect(g.line.archers[0].vit.hp < before);
+    g.line.n = 0;
+    try std.testing.expect(shotPoint(g, b.target) == null);
+    flyArrow(g, b, 1.0 / 60.0);
+    try std.testing.expect(b.lostTarget and !b.hit);
+    g.line.n = 1;
+    for (0..60) |_| {
+        flyArrow(g, b, 1.0 / 60.0);
+        try std.testing.expect(b.lostTarget and !b.hit);
+    }
+}
+
+test "climbing and mantling leave quick consumables in the bag" {
+    const g = try std.testing.allocator.create(Game);
+    defer std.testing.allocator.destroy(g);
+    g.bag = .{};
+    g.bag.add(.purgeleaf, 1);
+    g.hero.dead = false;
+    for ([_]bool{ true, false }) |climbing| {
+        g.hero.climbing = climbing;
+        g.hero.mantling = !climbing;
+        useItem(g, .purgeleaf);
+        try std.testing.expectEqual(@as(u16, 1), g.bag.count(.purgeleaf));
+    }
 }
 
 fn shotBuildup(s: archermod.Shot) f32 {
@@ -5499,11 +5599,11 @@ fn blastFalloff(gap: f32, r: f32) f32 {
 }
 
 fn emberBlast(g: *Game, ar: *const archermod.Arrow) void {
-    if (ar.shot != .emberball or g.hero.dead) return;
-    const d = mathx.distXZ(ar.pos, g.hero.pos);
+    if (ar.shot != .emberball or ar.lostTarget) return;
+    const at = shotPoint(g, ar.target) orelse return;
+    const d = mathx.distXZ(ar.pos, at);
     if (d > BLAST_R) return;
-    const blow = foemod.Blow{ .hit = ar.blow.scaled(blastFalloff(d, BLAST_R)), .from = ar.pos };
-    _ = heroTakes(g, blow, false, false);
+    _ = shotDamage(g, ar.target, ar.pos, ar.blow.scaled(blastFalloff(d, BLAST_R)), false, false);
 }
 
 fn emberBounces(g: *Game) void {
@@ -5738,7 +5838,7 @@ pub fn drawScene(g: *Game) void {
     drawArrows(g);
     drawBombs(g);
     g.souls.draw();
-    drawDrops(g);
+    drawDrops(g, &view);
     for (&g.boltGas) |*c| c.drawFx();
     foemod.drawParticles(&g.breachMotes);
     if (shows(g, .props)) g.env.drawThinned(&view);
@@ -6069,7 +6169,7 @@ pub fn run(mode: Mode) void {
     defer menumod.unload();
     defer editormod.unloadMinimap();
 
-    savemod.useDevShelf(shot or !std.mem.eql(u8, worldfmt.startMap(), worldfmt.START_MAP));
+    savemod.useDevShelf(shot or worldfmt.hasMapOverride());
 
     g.init(audioBoot, mapBoot);
 
@@ -6578,7 +6678,6 @@ pub fn run(mode: Mode) void {
         }
         if (g.hero.loosed) looseShaft(g);
         if (g.hero.rang) summonSpirit(g);
-        const hitsBefore = allHits(g);
         // ONE FLAME A FRAME: both stamps answer for the same fire, and `torchLight` flickers off `rl.getTime`.
         const flame = g.hero.torchLight();
         markSchedules(g);
@@ -6592,12 +6691,16 @@ pub fn run(mode: Mode) void {
         markVigil(g);
         markFlock(g);
         const bladeNow = heroBlade(g);
+        const hitsBefore = if (bladeNow.active) allHits(g) else 0;
         revealBreaches(g, bladeNow);
         _ = billGroup(g, "warren", dt, bladeNow);
         _ = billGroup(g, "grief", dt, bladeNow);
         for (g.line.live()) |*a| {
-            if (a.update(dt, a.threat.aim(g.hero.pos), PLAY_HALF, bladeNow)) {
-                spawnArrow(g, a.nockWorld(), heroAimPoint(g));
+            const quarry = a.threat.aim(g.hero.pos);
+            const target = a.threat.shotTarget();
+            const aim = if (target) |t| shotPoint(g, t) else null;
+            if (a.updateAimed(dt, quarry, aim orelse quarry, PLAY_HALF, bladeNow) and aim != null) {
+                fireEnemyShot(g, a.nockWorld(), target.?, a.aimAt, .arrow);
             }
             // Through `worseBlow`, like every group's: a charmed archer's blow is turned.
             if (a.heroHit) |h| {
@@ -6623,7 +6726,7 @@ pub fn run(mode: Mode) void {
         for (g.warrens.live()) |*d| {
             if (d.threw) {
                 sfx.world(.delver_claw, d.throwFrom);
-                spawnRock(g, d.throwFrom);
+                spawnEnemyShot(g, d.throwFrom, &d.threat, .rock);
             }
         }
         if (g.warrens.anySurged()) {
@@ -6637,7 +6740,7 @@ pub fn run(mode: Mode) void {
                 sfx.world(.wood_creak, e.pos);
                 g.rig.addShake(SHAKE_HIT_LIGHT);
             }
-            for (e.tosses[0..e.tossN]) |toss| spawnAcorn(g, toss);
+            for (e.tosses[0..e.tossN]) |toss| spawnAcorn(g, toss, &e.threat);
         }
         _ = billGroup(g, "rite", dt, bladeNow);
         _ = billGroup(g, "herd", dt, bladeNow);
@@ -6656,7 +6759,7 @@ pub fn run(mode: Mode) void {
             if (k.justDied) sfx.world(.mage_die, k.pos);
             if (k.lobbed) {
                 sfx.world(.mage_throw, k.lobFrom);
-                spawnEmber(g, k.lobFrom);
+                spawnEnemyShot(g, k.lobFrom, &k.threat, .emberball);
             }
         }
         _ = billGroup(g, "host", dt, bladeNow);
@@ -6668,7 +6771,7 @@ pub fn run(mode: Mode) void {
             }
             if (h.lobFrom) |from| {
                 sfx.world(.shroom_fling, from);
-                spawnSac(g, from);
+                spawnEnemyShot(g, from, &h.threat, .sac);
             }
         }
         _ = billGroup(g, "marsh", dt, bladeNow);
@@ -6734,7 +6837,7 @@ pub fn run(mode: Mode) void {
             if (h.clanked) sfx.world(.hollow_clank, h.bellWorld());
             if (h.sparked) {
                 const at = h.sparkWorld();
-                spawnSpark(g, at);
+                spawnEnemyShot(g, at, &h.threat, .spark);
                 sfx.world(.gremlin_spark, at);
             }
             if (h.yelped) sfx.world(.bone_hurt, h.pos);
@@ -6824,6 +6927,7 @@ pub fn run(mode: Mode) void {
             while (burst < g.brood.bursts) : (burst += 1) g.trig.died(.brood_sac);
         }
         // After every group's update: each clears `justDied` at its top.
+        const meleeLanded = bladeNow.active and allHits(g) > hitsBefore;
         tickBoltGas(g, dt);
         tickBombs(g, dt);
         if (anyParried(g)) parryBeat(g);
@@ -6856,13 +6960,11 @@ pub fn run(mode: Mode) void {
             flyArrow(g, ar, dt);
             if (ar.hit) {
                 if (!detonates(ar.shot)) {
-                    const blow = foemod.Blow{
-                        .hit = ar.blow,
-                        .from = mathx.addV(g.hero.pos, mathx.scaleV(ar.vel, -1)),
-                    };
-                    const out: combat.HitOutcome = if (g.hero.dead) .ignored else heroTakes(g, blow, blow.hit.heavy(), false);
+                    const at = shotPoint(g, ar.target) orelse ar.pos;
+                    const from = mathx.subV(at, ar.vel);
+                    const out = shotDamage(g, ar.target, from, ar.blow, ar.blow.heavy(), false);
                     if (out == .taken or out == .ignored) sfx.play(.arrow_hit);
-                    shotStatus(g, ar.shot, out);
+                    if (ar.target == .hero) shotStatus(g, ar.shot, out);
                 }
                 splashOf(g, ar);
                 emberBlast(g, ar);
@@ -6871,7 +6973,7 @@ pub fn run(mode: Mode) void {
                 emberBlast(g, ar);
             }
         }
-        if (allHits(g) > hitsBefore) {
+        if (meleeLanded) {
             g.rumble.play(if (g.hero.atkHeavy) rumblemod.hit_heavy else rumblemod.hit_light);
             g.rig.addShake(if (g.hero.atkHeavy) SHAKE_HIT_HEAVY else SHAKE_HIT_LIGHT);
             sfx.play(if (g.hero.atkHeavy) .hit_heavy else .hit_light);
@@ -6880,12 +6982,13 @@ pub fn run(mode: Mode) void {
         if (g.hero.thrown) releaseSpell(g);
         stepShafts(g, dt);
         emberBounces(g);
-        if (anyFoeDied(g)) {
+        const died = anyFoeDied(g);
+        if (died) {
             g.rumble.play(rumblemod.kill);
             g.rig.addShake(SHAKE_KILL);
             sfx.play(.kill);
         }
-        g.hero.souls.gain(allSouls(g));
+        if (died or g.brood.burstsFrame != 0) g.hero.souls.gain(allSouls(g));
         if (g.lock) |li| {
             if (!foeLockable(g, li)) g.lock = acquireLock(g);
         }
@@ -6901,6 +7004,7 @@ pub fn run(mode: Mode) void {
         }
         for (g.folk.live()) |*p| groundActor(g, &p.pos, dt);
         for (g.pack.live()) |*w| groundActor(g, &w.pos, dt);
+        if (died) billDeaths(g);
         tickTriggers(g, dt);
         if (g.trig.takeCounter()) |k| openCounter(g, k);
         g.rig.tickShake(rawDt);
@@ -7214,7 +7318,7 @@ fn quickUse(g: *Game) void {
 }
 
 fn useItem(g: *Game, k: item.Kind) void {
-    if (g.hero.dead) return;
+    if (g.hero.dead or g.hero.onLadder()) return;
     switch (item.use(k)) {
         .none => {},
         .regen => |r| {
@@ -7692,12 +7796,14 @@ test "EVERY WAY A SHAFT OF HIS STOPS ANNOUNCES IT — the fuse may not go out in
     defer std.testing.allocator.free(src);
     // Split so this line is not itself a match.
     const PLANT = "archermod.plantShaft" ++ "(ar);";
+    const start = std.mem.indexOf(u8, src, "fn stepShafts(") orelse return error.TestUnexpectedResult;
+    const shafts = src[start .. std.mem.indexOfPos(u8, src, start, "\n}") orelse return error.TestUnexpectedResult];
     var at: usize = 0;
     var plants: usize = 0;
-    while (std.mem.indexOfPos(u8, src, at, PLANT)) |i| {
+    while (std.mem.indexOfPos(u8, shafts, at, PLANT)) |i| {
         at = i + 1;
         plants += 1;
-        const tail = src[i..@min(i + 200, src.len)];
+        const tail = shafts[i..@min(i + 200, shafts.len)];
         if (std.mem.indexOf(u8, tail, "cameToRest(") == null and std.mem.indexOf(u8, tail, "planted(") == null) {
             std.debug.print("\n  a shaft is planted at byte {d} and nothing announces it — a bomb stopped there never goes off\n", .{i});
             return error.TestUnexpectedResult;
@@ -7727,26 +7833,6 @@ test "EVERY WAY A SHAFT OF HIS STOPS ANNOUNCES IT — the fuse may not go out in
         try std.testing.expectEqual(@as(usize, 1), lit);
     }
     std.debug.print("\n  both hand-plants in the shaft loop announced; a shell lights ONE fuse whether it plants or its flight runs out; the ordnance clear drops them too\n", .{});
-}
-
-test "THE RINGS RUN AFTER EVERY GROUP'S UPDATE — each clears `justDied` at its top, so a kill made before it was never counted" {
-    const src = try worldfmt.readForTest(std.testing.allocator, SRC, worldfmt.SRC_CAP);
-    defer std.testing.allocator.free(src);
-    const start = std.mem.indexOf(u8, src, "pub fn run(") orelse return error.TestUnexpectedResult;
-    const body = src[start..];
-    // Split so these lines are not themselves the matches.
-    const ring = std.mem.indexOf(u8, body, "tickBombs" ++ "(g, dt);") orelse return error.TestUnexpectedResult;
-    const gas = std.mem.indexOf(u8, body, "tickBoltGas" ++ "(g, dt);") orelse return error.TestUnexpectedResult;
-    const read = std.mem.indexOfPos(u8, body, @max(ring, gas), "anyFoeDied" ++ "(g)") orelse return error.TestUnexpectedResult;
-    const between = body[@min(ring, gas)..read];
-    inline for (FOE_GROUPS) |gr| {
-        if (std.mem.indexOf(u8, between, "billGroup(g, \"" ++ gr.field ++ "\"") != null or
-            std.mem.indexOf(u8, between, "g." ++ gr.field ++ ".update(") != null)
-        {
-            std.debug.print("\n  `{s}` updates between the rings and the read of what they killed\n", .{gr.field});
-            return error.TestUnexpectedResult;
-        }
-    }
 }
 
 test "A BODY THAT IS NOT THERE TAKES NO BLAST — every ring over `FOE_GROUPS` carries `disguised`" {
@@ -8319,6 +8405,23 @@ test "A RING IN THE BAG SAVES NOTHING — the snap is asked of the FINGER" {
     try std.testing.expectEqual(item.Wear.ring, bindingWorn(worn).?);
     worn.put(.ring, null);
     try std.testing.expect(bindingWorn(worn) == null);
+}
+
+test "editing only a cave floor rehomes the bodies posted underground" {
+    const m = try worldfmt.testMap(std.testing.allocator, worldfmt.TEST_HEAD);
+    defer std.testing.allocator.destroy(m);
+    m.nfoes = 1;
+    m.foes[0] = .{ .kind = .toad, .x = 0, .z = 0, .under = true };
+    @memset(&m.caveCov, 255);
+    @memset(&m.caveRoof, worldfmt.caveByte(-1));
+    @memset(&m.caveFloor, worldfmt.caveByte(-5));
+    const before = foePlacementStamp(m);
+    @memset(&m.caveFloor, worldfmt.caveByte(-6));
+    try std.testing.expect(foePlacementStamp(m) != before);
+    m.foes[0].under = false;
+    const surface = foePlacementStamp(m);
+    @memset(&m.caveFloor, worldfmt.caveByte(-5));
+    try std.testing.expectEqual(surface, foePlacementStamp(m));
 }
 
 test "the editor's re-home stamp trips on every edit a placed body can take, and holds still otherwise" {

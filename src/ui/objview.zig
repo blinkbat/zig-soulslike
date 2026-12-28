@@ -536,7 +536,7 @@ pub const BENCH_FAR: f32 = 26.0;
 const BENCH_ORBIT: f32 = 0.22; // radians a second the decoy walks round him
 
 const Decoy = struct {};
-fn decoyPoint(_: Decoy, _: rl.Vector3) void {}
+fn decoyPoint(_: Decoy, _: rl.Vector3, _: *const foemod.Threat) void {}
 fn decoyHit(_: Decoy, _: combat.Hit) void {}
 
 pub fn quarryAt(dist: f32, spin: f32) rl.Vector3 {
@@ -1710,7 +1710,14 @@ test "EVERY CREATURE ON THE BENCH CAN BE PLAYED, and the decoy is the only thing
     var kinds: usize = 0;
     var member: usize = 0;
     var withSpawn: usize = 0;
+    const cs = try std.testing.allocator.create(CharSet);
+    defer std.testing.allocator.destroy(cs);
     inline for (CHAR_DRIVE) |row| {
+        for (row.kinds) |k| {
+            @field(cs, row.field).n = 0;
+            seedChar(cs, k);
+            try std.testing.expectEqual(@as(usize, 1), @field(cs, row.field).live().len);
+        }
         kinds += row.kinds.len;
         if (row.drive == .member) member += 1;
         if (row.drive == .point or row.drive == .hit) withSpawn += 1;

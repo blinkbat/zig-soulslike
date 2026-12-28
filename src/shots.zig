@@ -89,14 +89,7 @@ fn runTo(body: anytype, clock: *f32, at: f32, quarry: rl.Vector3, bounds: f32) v
     }
 }
 
-fn studyStep(body: anytype, dt: f32, quarry: rl.Vector3, bounds: f32) void {
-    const params = @typeInfo(@TypeOf(@TypeOf(body.*).update)).@"fn".params;
-    if (params.len == 5) {
-        _ = body.update(dt, quarry, bounds, .{});
-    } else {
-        _ = body.update(dt, quarry, bounds, .{}, if (params[5].type.? == bool) false else null);
-    }
-}
+const studyStep = game.callUpdate;
 
 const SHOT_DOWNRANGE = mathx.ground(0, -22);
 fn stepWorld(g: *Game, dt: f32, speed: f32) void {
@@ -119,8 +112,10 @@ fn stepLocked(g: *Game, dt: f32, speed: f32, dir: rl.Vector3, faceYaw: f32) void
 }
 
 fn snap(name: [:0]const u8) void {
-    rl.gl.rlDrawRenderBatchActive();
-    rl.takeScreenshot(name);
+    if (frameOn(name)) {
+        rl.gl.rlDrawRenderBatchActive();
+        rl.takeScreenshot(name);
+    }
     rl.endDrawing();
 }
 
@@ -131,7 +126,16 @@ fn shoot(g: *Game, name: [:0]const u8) void {
     snap(name);
 }
 
+fn menuShoot(g: *Game, name: [:0]const u8, shelf: *const savemod.Shelf, withHud: bool) void {
+    if (!frameOn(name)) return;
+    drawScene(g);
+    if (withHud) hud(g, SHOT_DT);
+    g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), null, shelf);
+    snap(name);
+}
+
 fn bonfireShoot(g: *Game, name: [:0]const u8) void {
+    if (!g.shotOwed and !frameOn(name)) return;
     drawScene(g);
     game.takeSlotShot(g);
     hud(g, SHOT_DT);
@@ -1691,7 +1695,7 @@ pub fn runShots(g: *Game) void {
         var loose: i32 = 0;
         while (loose < 120) : (loose += 1) {
             if (a.update(dt, mathx.ground(0, 15), game.PLAY_HALF, .{})) {
-                g.arrows[0] = archermod.launchArrow(a.nockWorld(), mathx.ground(0, 15));
+                g.arrows[0] = archermod.launchArrow(a.nockWorld(), a.aimAt);
                 break;
             }
         }
@@ -2229,45 +2233,30 @@ pub fn runShots(g: *Game) void {
 
     g.menu.screen = .main;
     g.menu.cursor = 0;
-    drawScene(g);
-    hud(g, SHOT_DT);
-    g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), null, &shelf);
-    snap(DIR ++ "/12_menu_main.png");
+    menuShoot(g, DIR ++ "/12_menu_main.png", &shelf, true);
 
     game.bootCamForShot(g, BOOT_SHOT_T);
     g.menu.screen = .boot;
     g.menu.home = .boot;
     g.menu.cursor = 1;
-    drawScene(g);
-    g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), null, &bare);
-    snap(DIR ++ "/12a_menu_boot.png");
+    menuShoot(g, DIR ++ "/12a_menu_boot.png", &bare, false);
 
-    drawScene(g);
-    g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), null, &shelf);
-    snap(DIR ++ "/12b_menu_boot_save.png");
+    menuShoot(g, DIR ++ "/12b_menu_boot_save.png", &shelf, false);
 
     g.menu.showSlotsForShot(.load, 1);
-    drawScene(g);
-    g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), null, &shelf);
-    snap(DIR ++ "/12c_menu_slots.png");
+    menuShoot(g, DIR ++ "/12c_menu_slots.png", &shelf, false);
 
     g.menu.showSlotsForShot(.new, 1);
-    drawScene(g);
-    g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), null, &shelf);
-    snap(DIR ++ "/12d_menu_slots_new.png");
+    menuShoot(g, DIR ++ "/12d_menu_slots_new.png", &shelf, false);
 
     g.menu.screen = .boot;
     g.menu.cursor = 0;
-    drawScene(g);
-    g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), null, &packed_);
-    snap(DIR ++ "/12ca_menu_boot_full.png");
+    menuShoot(g, DIR ++ "/12ca_menu_boot_full.png", &packed_, false);
     g.menu.showSlotsForShot(.load, 1);
 
     g.menu.showSlotsForShot(.load, 0);
     g.menu.armDeleteForShot();
-    drawScene(g);
-    g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), null, &shelf);
-    snap(DIR ++ "/12e_menu_slot_delete.png");
+    menuShoot(g, DIR ++ "/12e_menu_slot_delete.png", &shelf, false);
 
     g.menu.onEscape();
     g.menu.home = .main;
@@ -2279,10 +2268,7 @@ pub fn runShots(g: *Game) void {
     g.retro.values[gfx.RF_GAMEBOY] = 1.0;
     g.menu.screen = .retro;
     g.menu.cursor = gfx.RF_GAMEBOY;
-    drawScene(g);
-    hud(g, SHOT_DT);
-    g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), null, &shelf);
-    snap(DIR ++ "/13_menu_retro.png");
+    menuShoot(g, DIR ++ "/13_menu_retro.png", &shelf, true);
     g.menu.screen = .closed;
 
     g.retro.values = gfx.RETRO_DEFAULTS;
@@ -4281,10 +4267,13 @@ fn pickupShots(g: *Game) void {
     game.awardForShot(g, .grave_warbow, .again);
     game.awardForShot(g, .grave_warbow, .again);
     game.awardForShot(g, .mushroom_jerky, .again);
-    drawScene(g);
-    hud(g, SHOT_DT);
-    game.drawAwardCardForShot(g);
-    snap(DIR ++ "/124b_pickup_card.png");
+    const card = DIR ++ "/124b_pickup_card.png";
+    if (frameOn(card)) {
+        drawScene(g);
+        hud(g, SHOT_DT);
+        game.drawAwardCardForShot(g);
+        snap(card);
+    }
 
     game.dismissAwardForShot(g);
     game.tickAwardForShot(g, 0.5);
@@ -4515,10 +4504,10 @@ fn knightDoorShots(
 /// The boom is solved against the ARC, not picked: `lift` is the measured mid of the whole stroke.
 const STRIP_FILL: f32 = 1.0 / 1.30;
 const KNIGHT_STRIP = [_]struct { i: usize, tag: []const u8, pitch: f32, dist: f32, lift: f32 }{
-    .{ .i = knightmod.SWEEP_I, .tag = "x", .pitch = 0.20, .dist = 8.5, .lift = 2.53 },
-    .{ .i = knightmod.BASH_I, .tag = "y", .pitch = 0.16, .dist = 7.7, .lift = 2.88 },
+    .{ .i = knightmod.SWEEP_I, .tag = "x", .pitch = 0.20, .dist = 7.6, .lift = 2.90 },
+    .{ .i = knightmod.BASH_I, .tag = "y", .pitch = 0.16, .dist = 7.6, .lift = 2.91 },
     .{ .i = knightmod.OVER_I, .tag = "z", .pitch = 0.18, .dist = 10.7, .lift = 3.41 },
-    .{ .i = knightmod.THRUST_I, .tag = "w", .pitch = 0.14, .dist = 8.7, .lift = 2.53 },
+    .{ .i = knightmod.THRUST_I, .tag = "w", .pitch = 0.14, .dist = 7.7, .lift = 2.95 },
 };
 
 fn knightStrokeStrips(
@@ -4915,7 +4904,7 @@ fn chestShots(g: *Game) void {
     bookShot(g, DIR ++ "/106f2_book_quickbar.png", .equipment, bookmod.slotOrdinal(.q2), bookmod.slotOrdinal(.q2), 3);
     bookShot(g, DIR ++ "/106g_book_inventory.png", .inventory, 0, null, 0);
     bookShot(g, DIR ++ "/106g2_book_inventory_p2.png", .inventory, item.NK - 1, null, 0);
-    bookShot(g, DIR ++ "/106g3_book_longest_row.png", .inventory, bagOrdinalOf(g, .envenomed_dagger), null, 0);
+    bookShot(g, DIR ++ "/106g3_book_longest_row.png", .inventory, bookmod.bagOrdinal(game.bookView(g), .envenomed_dagger) orelse unreachable, null, 0);
     bookShot(g, DIR ++ "/106h_book_stats.png", .stats, @intFromEnum(stats.Attr.endurance), null, 0);
     bookShot(g, DIR ++ "/106h2_book_stats_skill.png", .stats, @intFromEnum(stats.Attr.strength), null, 0);
     bookShot(g, DIR ++ "/106i_book_tree.png", .tree, ptree.armFirst(.wizard) + ptree.PER_ARM - 1, null, 0);
@@ -4988,6 +4977,7 @@ fn counterShots(g: *Game) void {
 fn counterSnap(g: *Game, t: countermod.Trade, selling: bool, name: [:0]const u8) void {
     game.openCounterForShot(g, t);
     if (selling) game.counterSellForShot(g);
+    if (!frameOn(name)) return;
     drawScene(g);
     counterui.draw(&g.counter, &g.hero, &g.bag, counterui.RAISE, game.counterPortrait(g));
     snap(name);
@@ -5102,6 +5092,7 @@ fn talkShot(g: *Game, name: [:0]const u8, at: rl.Vector3, frames: i32, in: dialo
     g.rig.pitch = 0.12;
     g.rig.dist = 4.6;
     g.rig.followCentred(at);
+    if (!frameOn(name)) return;
     drawScene(g);
     game.drawTalkForShot(g);
     snap(name);
@@ -5242,6 +5233,7 @@ fn terrainEditorStudy(g: *Game) void {
 }
 
 fn editorSnap(g: *Game, name: [:0]const u8) void {
+    if (!frameOn(name)) return;
     drawScene(g);
     editormod.drawOverlay(&g.editor, &g.map, &g.env, &g.scene, &g.day, SHOT_DT);
     snap(name);
@@ -5636,18 +5628,11 @@ fn elevationShots(g: *Game) void {
     g.env.materialize(&g.map);
 }
 
-fn bagOrdinalOf(g: *const Game, want: item.Kind) usize {
-    var i: usize = 0;
-    while (g.bag.nth(i)) |k| : (i += 1) {
-        if (k == want) return i;
-    }
-    return 0;
-}
-
 fn bookShot(g: *Game, name: [:0]const u8, page: bookmod.Page, cursor: usize, pickSlot: ?usize, row: usize) void {
     g.menu.book.debugShow(page, cursor, pickSlot, row);
     const shelf = savemod.Shelf{};
     _ = g.menu.update(&g.retro, &g.day, &g.weather, SHOT_DT, game.bookView(g), &shelf);
+    if (!frameOn(name)) return;
     drawScene(g);
     g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), .{ .hero = &g.hero, .scene = &g.scene }, &shelf);
     snap(name);
@@ -5678,6 +5663,7 @@ fn mapShot(g: *Game, name: [:0]const u8, zoom: f32, onHero: bool) void {
     const shelf = savemod.Shelf{};
     g.menu.book.debugMap(game.bookView(g), zoom, onHero);
     _ = g.menu.update(&g.retro, &g.day, &g.weather, SHOT_DT, game.bookView(g), &shelf);
+    if (!frameOn(name)) return;
     drawScene(g);
     g.menu.draw(&g.retro, &g.day, &g.weather, game.bookView(g), .{ .hero = &g.hero, .scene = &g.scene }, &shelf);
     snap(name);

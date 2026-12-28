@@ -114,6 +114,10 @@ pub fn roleOf(k: wf.FoeKind) ?Role {
     };
 }
 
+test "shade roles survive their separate map ordinals" {
+    for (std.enums.values(Role)) |r| try std.testing.expectEqual(r, roleOf(kindOf(r)).?);
+}
+
 pub fn kindOf(r: Role) wf.FoeKind {
     return switch (r) {
         .shade => .shade,
@@ -222,7 +226,7 @@ comptime {
     std.debug.assert(RIFT_N >= DRAIN_N); // the rift is the bigger of the two one-shots the blow can land on
 }
 
-const N = 17;
+const N = HEM_0 + HEM_N;
 const ROOT = 0;
 const TORSO = 1;
 const COWL = 2;
@@ -232,7 +236,8 @@ const WRL = 5;
 const SHR = 6;
 const ELR = 7;
 const WRR = 8;
-const HEM_0 = 9;
+const STOLE = 9;
+const HEM_0 = STOLE + 2;
 const HEM_N = 8;
 const HEM_R: f32 = 0.125 * H;
 const HEM_Y: f32 = -0.118 * H;
@@ -251,6 +256,7 @@ const REST = blk: {
     r[SHR] = v3(-SH_HALF, SH_Y, 0);
     r[ELR] = v3(0, -0.155 * H, 0);
     r[WRR] = v3(0, -0.145 * H, 0);
+    for ([_]f32{ 1, -1 }, 0..) |side, i| r[STOLE + i] = v3(side * 0.071 * H, 0.230 * H, 0.071 * H);
     for (0..HEM_N) |i| {
         const a = std.math.tau * @as(f32, @floatFromInt(i)) / HEM_N;
         r[HEM_0 + i] = v3(@cos(a) * HEM_R, HEM_Y, @sin(a) * HEM_R * 0.86);
@@ -936,10 +942,10 @@ pub const Shade = struct {
         const furl = mathx.maxF(-r, 0);
         const shX = lerpF(12.0, -100.0, out) + 24.0 * furl + 6.0 * self.gather + 35 * self.recoil + 35 * @max(0, self.scale - 1) * out;
         const shZ = side * (lerpF(22.0, -8.0, out) + 44.0 * furl + 24 * self.recoil - 18 * self.gather);
-        const elX = lerpF(32.0, 8.0, out) + 30.0 * furl - 92.0 * self.gather;
+        const elX = lerpF(31.0, 9.0, out) + 24.0 * furl;
         const stretch = 1.0 + 0.85 * out;
-        wx[sh] = placeAt(REST[sh], mul(scaleM(1, stretch, 1), mul(rx(shX), rz(shZ))), wx[TORSO]);
-        wx[el] = placeAt(REST[el], rx(elX), wx[sh]);
+        wx[sh] = placeAt(REST[sh], mul(scaleM(1, stretch, 1), mul(rx(shX + elX * (1 - self.gather)), rz(shZ))), wx[TORSO]);
+        wx[el] = placeAt(REST[el], rx(-elX - 29 * self.gather), wx[sh]);
         wx[wr] = placeAt(REST[wr], mul(scaleM(1, 1.0 / stretch, 1), rz(side * -12.0 * out)), wx[el]);
     }
 
@@ -951,6 +957,13 @@ pub const Shade = struct {
         const localX = velX * c + velZ * s;
         const localZ = -velX * s + velZ * c;
         const speed = @sqrt(localX * localX + localZ * localZ);
+        const mourning = self.role == .mourner;
+        for ([_]f32{ 1, -1 }, 0..) |side, i| {
+            const flutter = mathx.sinf(2.7 * self.elapsed + 4 * self.seed + side);
+            const open = (if (mourning) @as(f32, 12) else 21) * self.reach + 15 * self.recoil;
+            const lift = 5 + 3 * flutter + 9 * self.gather + 8 * @max(0, -localZ);
+            wx[STOLE + i] = placeAt(REST[STOLE + i], mul(rx(-lift), rz(side * (open + 3 * flutter) - 6 * localX)), wx[TORSO]);
+        }
         for (0..HEM_N) |i| {
             const b = HEM_0 + i;
             const fi: f32 = @floatFromInt(i);
@@ -961,7 +974,7 @@ pub const Shade = struct {
             const facingWind = if (speed > 1e-4) (outX * localX + outZ * localZ) / speed else 0;
             const gain = lerpF(1.0, HEM_LEE, 0.5 + 0.5 * facingWind);
             const phase = self.elapsed * (0.79 + 0.13 * fi) + self.seed * 5.0 + fi * 1.7;
-            const wobble = mathx.sinf(phase) * HEM_WOBBLE;
+            const wobble = mathx.sinf(phase) * HEM_WOBBLE + (if (self.role == .mourner) @as(f32, 5) else 2) * mathx.sinf(2.3 * self.elapsed - a + self.seed);
             wx[b] = placeAt(REST[b], mul(
                 rx(gain * localZ * HEM_SWING + wobble),
                 rz(-gain * localX * HEM_SWING + mathx.cosf(phase * 0.7) * HEM_WOBBLE * 0.6),
@@ -1006,13 +1019,13 @@ pub const Haunt = struct {
         bounds: f32,
         blade: foe.Blade,
         ctx: anytype,
-        comptime hurl: fn (@TypeOf(ctx), rl.Vector3) void,
+        comptime hurl: fn (@TypeOf(ctx), rl.Vector3, *const foe.Threat) void,
     ) ?foe.Blow {
         var blow: ?foe.Blow = null;
         for (self.live()) |*s| {
             switch (s.update(dt, s.threat.aim(hero), bounds, blade)) {
                 .none => {},
-                .hurl => |from| hurl(ctx, from),
+                .hurl => |from| hurl(ctx, from, &s.threat),
                 .grasp => |h| foe.worseBlow(&blow, h, s.pos, &s.threat),
             }
         }
@@ -1053,6 +1066,7 @@ fn buildMeshes(pal: Pal) [N]rl.Mesh {
     mesh[SHR] = armMesh(pal, 314);
     mesh[ELR] = forearmMesh(pal, 315);
     mesh[WRR] = handMesh(pal, -1.0, 316);
+    for ([_]f32{ 1, -1 }, 0..) |side, i| mesh[STOLE + i] = stoleMesh(pal, side);
     const len = [HEM_N]f32{ 0.40, 0.29, 0.43, 0.34, 0.38, 0.26, 0.42, 0.31 };
     for (0..HEM_N) |i| {
         const a = std.math.tau * @as(f32, @floatFromInt(i)) / HEM_N;
@@ -1072,6 +1086,32 @@ fn clothFace(b: *Builder, points: [4]rl.Vector3, col: rl.Color) void {
     const n = mathx.normV(mathx.crossV(mathx.subV(points[1], points[0]), mathx.subV(points[2], points[0])));
     b.quad(points[0], points[1], points[2], points[3], n, col);
     b.quad(points[3], points[2], points[1], points[0], mathx.scaleV(n, -1), col);
+}
+
+fn stoleMesh(pal: Pal, side: f32) rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.cloth);
+    const mourning = pal.role == .mourner;
+    const length = (if (mourning) @as(f32, 0.49) else 0.311) + 0.034 * side;
+    const selvedge = mathx.lerpColor(pal.shroudLt, pal.eyeCore, if (mourning) 0.24 else 0.09);
+    var last: [4]rl.Vector3 = undefined;
+    for (0..11) |i| {
+        const t = @as(f32, @floatFromInt(i)) / 10;
+        const w = 0.044 - 0.016 * t;
+        const x = -0.034 * @sin(t * 4) + 0.008 * side * t;
+        const z = 0.05 * @min(1, 7 * t) + 0.009 * @sin(t * 9 + side);
+        var row: [4]rl.Vector3 = undefined;
+        for ([_]f32{ -1, -0.86, 0.15, 1 }, 0..) |u, j| {
+            const cut = if (i == 10) @abs(u + 0.18) * 0.049 else 0;
+            row[j] = mathx.scaleV(v3(side * (x + w * u), cut - length * t, z - 0.009 * u + (if (j == 2) @as(f32, 0.012) else 0)), H);
+        }
+        if (i > 0) {
+            for ([_]rl.Color{ selvedge, pal.shroudLt, pal.shroud }, 0..) |col, j|
+                clothFace(&b, .{ last[j], row[j], row[j + 1], last[j + 1] }, col);
+        }
+        last = row;
+    }
+    return b.toMesh();
 }
 
 fn shroudMesh(pal: Pal) rl.Mesh {
@@ -1114,6 +1154,15 @@ fn cowlMesh(pal: Pal) rl.Mesh {
     var rng = mathx.Rng.init(9127);
     b.setMat(.cloth);
     const mourning = pal.role == .mourner;
+    if (mourning) {
+        for ([_]f32{ -1, 1 }) |s| {
+            const temple = v3(s * 0.066 * H, 0.094 * H, 0.049 * H);
+            const end = v3(s * 0.113 * H, -0.174 * H, 0.135 * H);
+            const fold = v3(s * 0.117 * H, 0.017 * H, 0.075 * H);
+            art.plume(&b, temple, fold, end, v3(0.022 * H, 0, 0.017 * H), pal.shroudDk, pal.shroudLt);
+            b.addCapsule(temple, v3(0, 0.144 * H, 0.062 * H), 0.004 * H, 0.006 * H, 7, pal.shroudLt);
+        }
+    }
     art.ruff(&b, v3(0, 0.015 * H, -0.014 * H), 0.054 * H, 0.059 * H, pal.shroudDk, pal.shroudLt, .{ .count = 18, .seed = 102, .reach = 0.111 * H, .fall = if (mourning) 0.25 * H else 0.127 * H, .width = 0.033 * H, .sweep = 0.84 });
     for ([_]f32{ -1, 1 }) |s| {
         art.plume(&b, v3(0, 0.122 * H, 0.032 * H), v3(s * 0.106 * H, 0.104 * H, 0.10 * H), v3(s * 0.072 * H, (if (mourning) @as(f32, -0.212) else -0.068) * H, 0.102 * H), v3(s * 0.022 * H, 0.024 * H, 0), pal.shroudLt, pal.shroudDk);
@@ -1126,6 +1175,9 @@ fn cowlMesh(pal: Pal) rl.Mesh {
     for ([_]f32{ 1, -1 }) |side| {
         const ex = side * 0.024 * H * rng.range(0.92, 1.08);
         const ey = (0.052 + rng.range(-0.006, 0.006)) * H;
+        if (mourning) {
+            b.addCapsule(v3(ex, ey, 0.093 * H), v3(ex * 1.15, ey - 0.037 * H, 0.090 * H), 0.004 * H, 0.001 * H, 7, pal.eye);
+        }
         b.addBlob(v3(ex, ey, 0.092 * H), v3(0.0125 * H, 0.0165 * H, 0.011 * H), 4, 8, pal.eye);
         b.addBlob(v3(ex, ey, 0.100 * H), v3(0.0058 * H, 0.0080 * H, 0.005 * H), 3, 7, pal.eyeCore);
     }
@@ -1189,20 +1241,23 @@ fn tatterMesh(pal: Pal, len: f32, ang: f32, seed: u64) rl.Mesh {
     const tangent = v3(-mathx.sinf(ang), 0, mathx.cosf(ang));
     const radial = v3(mathx.cosf(ang), 0, mathx.sinf(ang));
     const segs = 7;
-    const curl = rng.range(-0.035, 0.035);
-    const bend = rng.range(-0.045, 0.025);
+    const curl = rng.range(-0.082, 0.075);
+    const bend = rng.range(-0.022, 0.056);
+    const wave = rng.range(0.015, 0.033) * (if (pal.role == .mourner) @as(f32, 1) else -1);
     const width = 0.058 * H * rng.range(0.88, 1.12);
     var points: [segs + 1][3]rl.Vector3 = undefined;
     for (&points, 0..) |*row, i| {
         const u = @as(f32, @floatFromInt(i)) / segs;
-        const center = mathx.addV(v3(0, -len * H * u, 0), mathx.addV(mathx.scaleV(tangent, curl * H * u * u), mathx.scaleV(radial, bend * H * u * u)));
-        const w = width * (1 - 0.62 * u);
+        const center = mathx.addV(v3(0, -len * H * u, 0), mathx.addV(mathx.scaleV(tangent, H * (curl * u * u + wave * u * @sin(6.2 * u + ang))), mathx.scaleV(radial, bend * H * u * u)));
+        const w = width * (1 - 0.88 * u * u) * (1 - 0.12 * @sin(9 * u + ang));
+        const twist = (if (pal.role == .mourner) @as(f32, -1.4) else 1.1) * u;
+        const across = mathx.addV(mathx.scaleV(tangent, mathx.cosf(twist)), mathx.scaleV(radial, mathx.sinf(twist)));
         row.* = .{
-            mathx.addV(center, mathx.scaleV(tangent, -w)),
+            mathx.addV(center, mathx.scaleV(across, -w)),
             mathx.addV(center, mathx.scaleV(radial, 0.004 * H * (1 - 0.6 * u))),
-            mathx.addV(center, mathx.scaleV(tangent, w)),
+            mathx.addV(center, mathx.scaleV(across, w)),
         };
-        if (i == segs) row[2].y += 0.011 * H;
+        if (i == segs) row[2].y += 0.047 * H;
     }
     for (0..segs) |i| {
         for (0..2) |j| clothFace(&b, .{ points[i][j], points[i + 1][j], points[i + 1][j + 1], points[i][j + 1] }, if (j == 0) pal.shroud else mathx.lerpColor(pal.shroud, pal.shroudLt, 0.18));
@@ -1224,6 +1279,22 @@ test "the rig's tables are the rig's size, and the tatters are the tail of it" {
         const o = REST[HEM_0 + i];
         try std.testing.expectApproxEqAbs(HEM_Y, o.y, 1e-5);
         try std.testing.expect(mathx.lenXZ(o) > HEM_R * 0.8);
+    }
+}
+
+test "the two stole panels open from their shoulder seams through the grasp" {
+    for ([_]Role{ .shade, .mourner }) |role| {
+        var s = Shade.spawnAs(role, mathx.zero3, 0, 1, 0.3);
+        const end = v3(0, -0.28 * H, 0);
+        const rest = s.xf;
+        s.reach = 1;
+        s.pose();
+        for ([_]f32{ 1, -1 }, 0..) |side, i| {
+            const b = STOLE + i;
+            const xf = rl.math.vector3Transform;
+            try std.testing.expect(mathx.lenV(mathx.subV(xf(REST[b], s.xf[TORSO]), xf(mathx.zero3, s.xf[b]))) < 0.0001);
+            try std.testing.expect(side * (xf(end, s.xf[b]).x - xf(end, rest[b]).x) > 0.09);
+        }
     }
 }
 

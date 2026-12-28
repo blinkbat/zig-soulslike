@@ -33,7 +33,6 @@ const ABDO = rgba(22, 23, 24, 255);
 const MARK = rgba(78, 58, 22, 255);
 const CLAW_H = rgba(74, 74, 66, 255);
 const CLAW_EDGE = rgba(110, 112, 104, 255);
-const FANG = rgba(70, 70, 62, 255);
 const EYE = rgba(226, 108, 40, 92);
 const EYE_HOT = rgba(255, 58, 30, 58);
 const VENOM = rgba(42, 104, 18, 235);
@@ -68,7 +67,9 @@ const B_CHITIN_DK = rgba(24, 30, 32, 255);
 const B_CHITIN_LT = rgba(58, 70, 70, 255);
 const B_ABDO = rgba(50, 62, 52, 255);
 
-const NP = 22;
+const FANG_L = 22;
+const FANG_R = 23;
+const NP = 24;
 const CEPHALO = 0;
 const ABDOMEN = 1;
 const ARM_L = 2;
@@ -356,6 +357,7 @@ pub const Model = struct {
     mesh: [ROLE_KIND.len][NP]rl.Mesh,
     eyes: [ROLE_KIND.len][2]rl.Mesh,
     sac: rl.Mesh,
+    clutch: rl.Mesh,
     wreck: rl.Mesh,
     pool: rl.Mesh,
     mat: rl.Material,
@@ -366,6 +368,7 @@ pub const Model = struct {
             .mesh = undefined,
             .eyes = undefined,
             .sac = sacMesh(false),
+            .clutch = clutchMesh(),
             .wreck = sacMesh(true),
             .pool = poolMesh(),
             .mat = mat,
@@ -390,6 +393,8 @@ pub const Model = struct {
 fn buildMeshes(sk: Skin) [NP]rl.Mesh {
     var mesh: [NP]rl.Mesh = undefined;
     mesh[CEPHALO] = cephaloMesh(sk);
+    mesh[FANG_L] = fangMesh(sk, 0);
+    mesh[FANG_R] = fangMesh(sk, 1);
     mesh[ABDOMEN] = abdomenMesh(sk);
     mesh[ARM_L] = armMesh(sk, 1.0);
     mesh[ARM_R] = armMesh(sk, -1.0);
@@ -428,19 +433,39 @@ const M_HEAD_CENTER = v3(0, BODY_Y + 0.10, 0.46);
 const M_HEAD_RADII = v3(0.44, 0.42, 0.42);
 
 /// A pure function of `MOTHER_SKIN.seed`, solved ONCE: `pose` walked it per frame per mother, rebuilding a PRNG and 12 draws to get the same table back.
-const MOTHER_FANGS: [2][6]rl.Vector3 = motherFangs();
+const FANG_PATHS = [2][2][4]rl.Vector3{
+    .{ fangPath(true, 1), fangPath(true, -1) },
+    .{ fangPath(false, 1), fangPath(false, -1) },
+};
 
-fn motherFangs() [2][6]rl.Vector3 {
-    var rng = mathx.Rng.init(MOTHER_SKIN.seed);
-    var points: [2][6]rl.Vector3 = undefined;
-    for ([_]f32{ -1, 1 }, 0..) |side, hand| {
-        points[hand][0] = v3(side * 0.20, BODY_Y - 0.16, 0.62);
-        for (1..5) |i| {
-            points[hand][i] = mathx.addV(points[hand][i - 1], v3(side * rng.range(0.005, 0.014), -rng.range(0.015, 0.025), rng.range(0.024, 0.038)));
-        }
-        points[hand][5] = mathx.addV(points[hand][4], v3(side * 0.020, 0.015, 0.040));
-    }
-    return points;
+fn fangPath(matron: bool, side: f32) [4]rl.Vector3 {
+    return if (matron) .{
+        v3(side * 0.17, BODY_Y - 0.105, 0.74),
+        v3(side * 0.205, BODY_Y - 0.152, 0.832),
+        v3(side * 0.175, BODY_Y - 0.224, 0.889),
+        v3(side * 0.096, BODY_Y - 0.262, 0.860),
+    } else .{
+        v3(side * 0.105, BODY_Y - 0.126, 0.563),
+        v3(side * 0.135, BODY_Y - 0.175, 0.644),
+        v3(side * 0.127, BODY_Y - 0.245, 0.675),
+        v3(side * 0.061, BODY_Y - 0.293, 0.64),
+    };
+}
+
+fn fangMesh(sk: Skin, hand: usize) rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.hide);
+    const path = FANG_PATHS[@intFromBool(!sk.matron)][hand];
+    const r: f32 = if (sk.matron) 0.073 else 0.052;
+    b.addCapsule(path[0], path[1], r, r * 0.91, 11, sk.light);
+    b.addCapsule(path[1], path[2], r * 0.92, r * 0.56, 10, sk.chitin);
+    b.addCapsule(path[2], path[3], r * 0.56, 0.007, 9, CLAW_EDGE);
+    return b.toMesh();
+}
+
+fn fangPose(path: [4]rl.Vector3, side: f32, open: f32) rl.Matrix {
+    const p = path[0];
+    return mul3(tr(-p.x, -p.y, -p.z), mul(rx(-17 * open), ry(side * 24 * open)), tr(p.x, p.y, p.z));
 }
 
 fn shellBottom(xf: rl.Matrix, center: rl.Vector3, radii: rl.Vector3) f32 {
@@ -455,13 +480,6 @@ fn cephaloMesh(sk: Skin) rl.Mesh {
         b.addBlob(M_HEAD_CENTER, M_HEAD_RADII, 11, 18, sk.chitin);
         b.addBlob(v3(0, BODY_Y - 0.02, hz - 0.30), v3(0.34, 0.28, 0.28), 8, 11, sk.dark);
         b.addBlob(v3(0, BODY_Y - 0.06, 0.02), v3(0.34, 0.24, 0.34), 8, 11, sk.dark);
-        for (MOTHER_FANGS) |points| {
-            for (0..4) |i| {
-                const radius = 0.075 - @as(f32, @floatFromInt(i)) * 0.012;
-                b.addCapsule(points[i], points[i + 1], radius, radius * 0.86, 10, sk.chitin);
-            }
-            b.addCapsule(points[4], points[5], 0.030, 0.009, 8, FANG);
-        }
         if (sk.fur) {
             furOver(&b, &rng, v3(0, BODY_Y + 0.10, hz), v3(0.44, 0.42, 0.42), 22, 0.026, sk.dark);
             furOver(&b, &rng, v3(0, BODY_Y - 0.06, 0.02), v3(0.34, 0.24, 0.34), 14, 0.024, sk.dark);
@@ -485,9 +503,6 @@ fn cephaloMesh(sk: Skin) rl.Mesh {
             if (rng.float() < 0.5) sk.dark else sk.light,
         );
     }
-    for ([_]f32{ -1, 1 }) |sgn| {
-        b.addCapsule(v3(sgn * 0.10, BODY_Y - 0.18, 0.50), v3(sgn * 0.13, BODY_Y - 0.36, 0.40), 0.048, 0.012, 7, FANG);
-    }
     if (sk.fur) furOver(&b, &rng, v3(0, BODY_Y + 0.02, 0.02), v3(0.44, 0.26, 0.50), 12, 0.022, sk.dark);
     return b.toMesh();
 }
@@ -495,31 +510,26 @@ fn cephaloMesh(sk: Skin) rl.Mesh {
 fn eyeMesh(sk: Skin, col: rl.Color) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.plain);
-    if (sk.matron) {
-        var rng = mathx.Rng.init(sk.seed +% 313);
-        var i: u32 = 0;
-        while (i < 13) : (i += 1) {
-            const a = rng.angle();
-            const rr = rng.range(0.0, 0.9);
-            // …on the forward face of a 0.44 ball centred at (0, BODY_Y+0.10, 0.46).
-            const x = mathx.cosf(a) * rr * 0.40;
-            const y = mathx.sinf(a) * rr * 0.36;
-            const z = @sqrt(mathx.maxF(0.02, 1.0 - rr * rr)) * 0.41;
-            const s = rng.range(0.026, 0.062);
-            b.setMat(.hide);
-            b.addBlob(v3(x, BODY_Y + 0.12 + y, 0.45 + z), v3(s * 1.18, s * 1.15, s * 0.65), 6, 10, sk.dark);
-            b.setMat(.plain);
-            b.addBlob(v3(x, BODY_Y + 0.12 + y, 0.46 + z), v3(s * 0.90, s * 0.94, s * 0.74), 6, 10, col);
-        }
-        return b.toMesh();
-    }
+    const center = if (sk.matron) M_HEAD_CENTER else v3(0, BODY_Y + 0.02, 0.40);
+    const axes = if (sk.matron) M_HEAD_RADII else v3(0.30, 0.20, 0.22);
     const row = [_][3]f32{
-        .{ 0.055, 0.055, 0.052 }, .{ 0.145, 0.030, 0.046 },
-        .{ 0.055, -0.020, 0.040 }, .{ 0.160, -0.045, 0.034 },
+        .{ 0.226, 0.17, 0.191 }, .{ 0.60, 0.32, 0.118 },
+        .{ 0.34, 0.58, 0.090 }, .{ 0.77, 0.04, 0.081 },
     };
+    var rng = mathx.Rng.init(sk.seed +% 313);
     for ([_]f32{ -1, 1 }) |sgn| {
         for (row) |e| {
-            b.addBlob(v3(sgn * e[0], BODY_Y + 0.14 + e[1], 0.52), v3(e[2], e[2], e[2] * 0.7), 5, 8, col);
+            const x = sgn * e[0];
+            const y = e[1] + rng.range(-0.025, 0.025);
+            const z = @sqrt(1 - x * x - y * y);
+            const r = axes.x * e[2] * rng.range(0.94, 1.04);
+            const socket = mathx.addV(center, v3(x * axes.x, y * axes.y, z * axes.z));
+            const eye = mathx.addV(socket, v3(x * r * 0.35, y * r * 0.4, z * r * 0.41));
+            b.setMat(.hide);
+            b.addBlob(socket, mathx.scaleV(v3(1.21, 1.21, 0.94), r), 6, 10, sk.dark);
+            b.setMat(.plain);
+            b.addBlob(eye, mathx.scaleV(v3(0.94, 0.94, 0.80), r), 7, 12, col);
+            b.addBlob(mathx.addV(eye, mathx.scaleV(v3(-0.24, 0.38, 0.65), r)), mathx.scaleV(v3(0.20, 0.20, 0.13), r), 4, 7, rgba(255, 225, 148, 110));
         }
     }
     return b.toMesh();
@@ -648,7 +658,10 @@ fn femurMesh(sk: Skin, sgn: f32, i: usize) rl.Mesh {
     b.setMat(.hide);
     b.addCapsule(v3(0, 0, 0), shape.knee, sk.legR * 1.15, sk.legR * 0.82, 8, sk.chitin);
     b.addBlob(v3(0, 0, 0), v3(sk.legR * 1.5, sk.legR * 1.4, sk.legR * 1.5), 5, 8, sk.dark);
-    b.addBlob(shape.knee, v3(sk.legR * 1.3, sk.legR * 1.3, sk.legR * 1.3), 5, 8, sk.light);
+    const r = sk.legR;
+    const cap = mathx.lerpV(mathx.zero3, shape.knee, 0.90);
+    b.addCapsule(cap, shape.knee, r * 1.16, r * 1.24, 10, sk.dark);
+    art.plume(&b, mathx.lerpV(mathx.zero3, shape.knee, 0.68), mathx.addV(shape.knee, v3(0, r * 1.65, 0)), mathx.addV(shape.knee, v3(sgn * r * 1.85, r * 1.47, -r)), v3(0, 0, r * 1.41), sk.chitin, sk.light);
     return b.toMesh();
 }
 
@@ -678,6 +691,22 @@ fn sacSurface(a: f32, polar: f32, inset: f32) rl.Vector3 {
         SAC_RADII.z * mathx.sinf(a) * mathx.sinf(polar) * inset,
     ));
 }
+fn clutchMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.hide);
+    var rng = mathx.Rng.init(7283);
+    for (0..9) |i| {
+        const a = @as(f32, @floatFromInt(i)) * 2.40 + rng.range(-0.16, 0.16);
+        const polar = 0.50 + @as(f32, @floatFromInt(i)) * 0.18;
+        const r = rng.range(0.091, 0.119);
+        const p = sacSurface(a, polar, 0.80);
+        b.addBlob(p, v3(r, r * rng.range(0.89, 1.12), r), 8, 12, SAC_EGG);
+        const pearl = sacSurface(a, polar, 0.80 + 1.86 * r);
+        b.addBlob(pearl, v3(0.44 * r, 0.51 * r, 0.44 * r), 6, 9, SAC_MEM);
+    }
+    return b.toMesh();
+}
+
 fn sacMesh(wrecked: bool) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
@@ -693,13 +722,6 @@ fn sacMesh(wrecked: bool) rl.Mesh {
         return b.toMesh();
     }
     art.mottled(&b, SAC_CENTER, SAC_RADII, 20, 32, rgba(14, 31, 22, 255), rgba(128, 151, 54, 202), 12);
-    for (0..9) |_| {
-        const a = rng.angle();
-        const polar = rng.range(0.45, 2.35);
-        const r = rng.range(0.09, 0.13);
-        const p = sacSurface(a, polar, 0.80);
-        b.addBlob(p, v3(r, r * rng.range(0.86, 1.1), r), 8, 12, SAC_EGG);
-    }
     for (0..6) |i| {
         const a = @as(f32, @floatFromInt(i)) * std.math.tau / 6.0 + rng.range(-0.25, 0.25);
         const bend = rng.range(-0.45, 0.45);
@@ -711,7 +733,17 @@ fn sacMesh(wrecked: bool) rl.Mesh {
             const polar = mathx.lerpF(top, bottom, u);
             const angle = a + bend * mathx.sinf(u * std.math.pi);
             const p = sacSurface(angle, polar, 1.002);
-            b.addCapsule(prev, p, 0.006, 0.005, 6, SAC_VEIN);
+            b.addCapsule(prev, p, 0.009 - 0.004 * u, 0.008 - 0.004 * u, 6, SAC_VEIN);
+            if (j == 3 or j == 6) {
+                const side: f32 = if (j == 3) -1 else 1;
+                var fork = p;
+                for (1..5) |k| {
+                    const t = @as(f32, @floatFromInt(k)) * 0.25;
+                    const next = sacSurface(angle + side * t * 0.46, polar + 0.31 * t * t, 1.001);
+                    b.addCapsule(fork, next, 0.005 - 0.003 * t, 0.004 - 0.003 * t, 5, SAC_VEIN);
+                    fork = next;
+                }
+            }
             if (j == 4 or j == 7) {
                 const side = if (j == 4) @as(f32, 1) else -1;
                 const fork = sacSurface(angle + side * 0.15, polar + 0.16, 1.002);
@@ -721,12 +753,20 @@ fn sacMesh(wrecked: bool) rl.Mesh {
             }
             prev = p;
         }
+        var silk = sacSurface(a, 1.86, 0.986);
+        for (1..9) |j| {
+            const u = @as(f32, @floatFromInt(j)) / 8;
+            const next = sacSurface(a + u * (1.12 + bend), 1.86 + u * 0.51 - 0.12 * @sin(u * std.math.pi), 1.002);
+            b.addCapsule(silk, next, 0.008, 0.006, 6, SAC_MEM);
+            silk = next;
+        }
         const root = sacSurface(a, 2.10, 0.98);
         const spread = SAC_R * rng.range(1.35, 1.85);
         const tip = v3(mathx.cosf(a + bend) * spread, 0.008, mathx.sinf(a + bend) * spread);
         const elbow = mathx.lerpV(root, tip, 0.55);
         const mid = v3(elbow.x, elbow.y * 0.35, elbow.z);
-        b.addCapsule(root, mid, 0.012, 0.009, 6, SAC_MEM);
+        b.addCapsule(root, mid, 0.024, 0.009, 7, SAC_MEM);
+        b.addCapsule(silk, mid, 0.012, 0.006, 6, SAC_MEM);
         b.addCapsule(mid, tip, 0.009, 0.005, 6, SAC_MEM);
     }
     return b.toMesh();
@@ -837,6 +877,7 @@ pub const Sac = struct {
     t: f32 = 0,
     recoil: anim.Spring = .{},
     burstScale: rl.Vector3 = v3(1, 1, 1),
+    burstClutch: f32 = 1,
     hits: u32 = 0,
     hitLatch: bool = false,
     flash: f32 = 0,
@@ -918,6 +959,7 @@ pub const Sac = struct {
         if (self.killed or self.gone) return false;
         if (self.t >= SAC_HATCH) {
             self.burstScale = self.liveScale();
+            self.burstClutch = self.clutchSpread();
             self.hatched = true;
             self.t = 0;
             self.burstFx(MOTE, 16, 2.1);
@@ -936,6 +978,7 @@ pub const Sac = struct {
         self.burstFx(VENOM, 7, 1.5);
         if (s.reaction == .death) {
             self.burstScale = self.liveScale();
+            self.burstClutch = self.clutchSpread();
             self.killed = true;
             self.t = 0;
             self.burstFx(GORE, 14, 2.4);
@@ -973,8 +1016,11 @@ pub const Sac = struct {
 
     pub fn draw(self: *const Sac, model: *const Model) void {
         if (self.gone) return;
-        if (!self.dying() or self.t < SAC_BURST_DUR * 0.65)
-            rl.drawMesh(model.sac, model.mat, self.xform());
+        if (!self.dying() or self.t < SAC_BURST_DUR * 0.65) {
+            const shell = self.xform();
+            rl.drawMesh(model.sac, model.mat, shell);
+            rl.drawMesh(model.clutch, model.mat, mul(self.clutchPose(), shell));
+        }
         if (self.dying()) {
             const u = mathx.clampF(self.t / SAC_BURST_DUR, 0, 1);
             const spread = anim.keyAt(&.{
@@ -989,9 +1035,20 @@ pub const Sac = struct {
         }
     }
 
+    fn clutchSpread(self: *const Sac) f32 {
+        const ripe = mathx.smoothstep(0, 0.95, self.swell());
+        const beat = (self.t * SAC_PULSE_HZ + self.seed) * std.math.tau;
+        return 0.93 + ripe * (0.08 + 0.025 * mathx.sinf(beat - 1.25));
+    }
+
+    fn clutchPose(self: *const Sac) rl.Matrix {
+        const k = if (self.dying()) self.burstClutch else self.clutchSpread();
+        return mul3(tr(0, -SAC_CENTER.y, 0), scaleM(k, k, k), tr(0, SAC_CENTER.y, 0));
+    }
+
     fn liveScale(self: *const Sac) rl.Vector3 {
         const k = self.swell();
-        const beat = self.t * SAC_PULSE_HZ * std.math.tau;
+        const beat = (self.t * SAC_PULSE_HZ + self.seed) * std.math.tau;
         const pulse = 0.055 * k * (0.72 * mathx.sinf(beat) + 0.28 * mathx.sinf(2 * beat - 0.6));
         const squash = mathx.clampF(self.recoil.v, -0.20, 0.48);
         const grow = self.scale * (0.72 + 0.28 * k);
@@ -1714,7 +1771,7 @@ pub const Spider = struct {
         const twitch = art.glance(self.elapsed * (if (self.role == .mother) @as(f32, 0.81) else 1.71), self.seed);
         self.bladeOpen = 0.12 + 0.09 * twitch;
         self.abdoPump = 0.055 * mathx.sinf(self.elapsed * 1.3 + self.seed * 6.0 - 0.72);
-        self.fangs = 0;
+        self.fangs = 0.14 * @max(0, twitch);
     }
     fn resolveWalk(self: *Spider) void {
         self.crouch = 0.03 * mathx.sinf(self.gait * std.math.tau * 2.0);
@@ -1870,11 +1927,11 @@ pub const Spider = struct {
         const shape = legShape(sk, side, i);
         const phase = @mod(self.gait + LEG_PHASE[i] + (if (side < 0) @as(f32, 0.5) else 0), 1);
         const swing = if (phase < 0.5) @as(f32, 0) else mathx.sinf((phase - 0.5) * std.math.tau);
-        const stride = if (phase < 0.5) 0.25 - phase else -0.25 + 0.5 * mathx.smoothstep(0.5, 1, phase);
+        const stride = 0.25 - phase + mathx.smoothstep(0.5, 1, phase);
         const fan = mathx.radians(34.0 - @as(f32, @floatFromInt(i)) * 22.0);
         const tuck = if (self.role == .broodling) mathx.clampF(self.lift / (B_LEAP_APEX * self.scale), 0, 1) else 0;
         const out = @abs(shape.knee.x + shape.foot.x) * (0.90 - 0.20 * tuck);
-        const foot = v3(side * (HIP_X + out * mathx.cosf(fan)), 0.010 + self.lift / @max(fs, 0.001) + 0.18 * sk.legScale * tuck + 0.16 * sk.legScale * swing * self.walkBlend.v, hip.z + out * mathx.sinf(fan) + sk.stride * stride * self.walkBlend.v);
+        const foot = v3(side * (HIP_X + out * mathx.cosf(fan)), 0.010 + self.lift / @max(fs, 0.001) + 0.18 * sk.legScale * tuck + 0.16 * sk.legScale * swing * swing * self.walkBlend.v, hip.z + out * mathx.sinf(fan) + sk.stride * stride * self.walkBlend.v);
         const ground = mul3(scaleM(fs, fs, fs), ry(mathx.degrees(self.facing)), tr(self.pos.x, self.pos.y, self.pos.z));
         const root = foe.markOn(frame, hip);
         const target = foe.markOn(ground, foot);
@@ -1910,13 +1967,15 @@ pub const Spider = struct {
                 tr(self.pos.x, ride, self.pos.z),
             ),
         );
+        const paths = FANG_PATHS[@intFromBool(self.role != .mother)];
+        const jaws = [2]rl.Matrix{ fangPose(paths[0], 1, self.fangs), fangPose(paths[1], -1, self.fangs) };
         if (self.role == .mother and self.state != .dead) {
             const head = mul(tr(0, bodyDrop, 0), frame);
             var bottom = shellBottom(head, M_HEAD_CENTER, M_HEAD_RADII);
-            for (MOTHER_FANGS) |points| {
-                for (points, 0..) |point, i| {
-                    const radius = if (i < 5) @max(0.030, 0.075 - @as(f32, @floatFromInt(i)) * 0.012) else 0.009;
-                    bottom = @min(bottom, foe.markOn(head, point).y - radius * fs);
+            for (paths, jaws) |points, jaw| {
+                const xf = mul(jaw, head);
+                for (points, [_]f32{ 0.073, 0.067, 0.041, 0.007 }) |point, radius| {
+                    bottom = @min(bottom, foe.markOn(xf, point).y - radius * fs);
                 }
             }
             frame.m13 += @max(0, self.pos.y + 0.012 * fs - bottom);
@@ -1929,8 +1988,11 @@ pub const Spider = struct {
         const sk = skinOf(self.role);
         var wx: [NP]rl.Matrix = undefined;
         wx[CEPHALO] = mul(tr(0, bodyDrop, 0), frame);
+        wx[FANG_L] = mul(jaws[0], wx[CEPHALO]);
+        wx[FANG_R] = mul(jaws[1], wx[CEPHALO]);
         const pump = 1.0 + self.abdoPump;
-        wx[ABDOMEN] = place(v3(P_PEDICEL.x, P_PEDICEL.y + bodyDrop, P_PEDICEL.z), mul(scaleM(pump, pump, pump), rx(-10.0 - 14.0 * self.abdoPump)), frame);
+        const sway = self.walkBlend.v * mathx.sinf(self.gait * std.math.tau - 0.76) * (if (sk.matron) @as(f32, 8) else 5);
+        wx[ABDOMEN] = place(v3(P_PEDICEL.x, P_PEDICEL.y + bodyDrop, P_PEDICEL.z), mul3(scaleM(pump, pump, pump), rx(-10.0 - 14.0 * self.abdoPump), ry(sway)), frame);
         if (self.state != .dead) {
             const bottom = shellBottom(wx[ABDOMEN], v3(0, abdoCentreY(sk), -sk.abdoR * 0.72), v3(sk.abdoR * 0.98, abdoHalfY(sk), sk.abdoR * 0.98));
             wx[ABDOMEN].m13 += @max(0, self.pos.y + DRAG_CLEAR * fs - bottom);
@@ -1941,7 +2003,7 @@ pub const Spider = struct {
             const ph = self.elapsed * FLAIL_HZ + (if (sgn > 0) @as(f32, 0.0) else 1.9) + self.seed * 5.0;
             const wave = mathx.sinf(ph);
             const wave2 = mathx.sinf(ph * 1.37 + 0.7);
-            const motion: f32 = 0.15;
+            const motion: f32 = if (self.state == .dead) 0 else if (sk.matron) 0.18 else 0.30;
             const spread = self.armSpread + FLAIL_SPREAD * wave * motion;
             const lift = sk.armLift + 0.55 * spread - 34.0 * self.armDrive + FLAIL_LIFT * wave2 * motion;
             wx[ai] = place(sh, mul3(rz(sgn * lift), ry(-sgn * spread * 0.7), rx(-14.0 * self.armDrive)), frame);
@@ -2162,7 +2224,7 @@ pub const Brood = struct {
         bounds: f32,
         blade: foe.Blade,
         ctx: anytype,
-        comptime spit: fn (@TypeOf(ctx), rl.Vector3) void,
+        comptime spit: fn (@TypeOf(ctx), rl.Vector3, *const foe.Threat) void,
     ) ?foe.Blow {
         for (&self.pools) |*p| p.update(dt);
         self.burstsFrame = 0; // the one-frame half of `bursts`, cleared at the TOP (`justDied`'s law)
@@ -2201,7 +2263,7 @@ pub const Brood = struct {
             const sp = &self.band[i];
             switch (sp.update(dt, sp.threat.aim(hero), bounds, blade)) {
                 .none => {},
-                .spit => |from| spit(ctx, from),
+                .spit => |from| spit(ctx, from, &sp.threat),
                 .lay => |at| self.addSac(at, sp.seed + sp.elapsed, sp.scale / M_SCALE),
             }
             if (sp.heroHit) |h| foe.worseBlow(&blow, h, sp.pos, &sp.threat);
@@ -2498,7 +2560,7 @@ test "A FIRE ARROW IS FOR THE CLUTCH: silk burns where the mother mostly shrugs 
 
 test "A BURST SAC PAYS, ONCE — and a sac that hatched pays nothing" {
     const Nowt = struct {
-        fn spit(_: *@This(), _: rl.Vector3) void {}
+        fn spit(_: *@This(), _: rl.Vector3, _: *const foe.Threat) void {}
     };
     var ctx = Nowt{};
     const b = try std.testing.allocator.create(Brood);
@@ -2877,5 +2939,49 @@ test "A BROODLING GOES HOME TO ITS TETHER, NOT AT HIM — and one on orders is n
     while (t < 12.0) : (t += dt) {
         _ = r.update(dt, far, 400.0, .{});
         try std.testing.expect(!r.homing);
+    }
+}
+
+test "both abdomens counterbalance the stride about the pedicel" {
+    for ([_]Role{ .mother, .broodling }) |role| {
+        var spider = Spider.spawnAs(role, mathx.zero3, 0, 1, 0.4);
+        spider.walkBlend.set(1);
+        var left: f32 = 0;
+        var right: f32 = 0;
+        for (0..48) |i| {
+            spider.gait = @as(f32, @floatFromInt(i)) / 48;
+            spider.pose();
+            const pin = foe.markOn(spider.xf[CEPHALO], P_PEDICEL);
+            const base = foe.markOn(spider.xf[ABDOMEN], mathx.zero3);
+            try std.testing.expectApproxEqAbs(pin.x, base.x, 0.0001);
+            try std.testing.expectApproxEqAbs(pin.z, base.z, 0.0001);
+            const sweep = foe.markOn(spider.xf[ABDOMEN], v3(0, 0, -1)).x / spider.scale;
+            left = @max(left, sweep);
+            right = @min(right, sweep);
+        }
+        try std.testing.expect(left > 0.07 and right < -0.07);
+    }
+}
+
+test "the clutch swells independently and keeps its last pose at rupture" {
+    var sac = Sac.lay(v3(1, 2, 3), 0.37, 1.5);
+    const fresh = sac.clutchSpread();
+    sac.t = SAC_HATCH * 0.96;
+    try std.testing.expect(sac.clutchSpread() > fresh + 0.04);
+    const egg = sacSurface(0.3, 1.2, 0.8);
+    const before = foe.markOn(mul(sac.clutchPose(), sac.xform()), egg);
+    sac.tryHit(foe.shaftThrough(sac.centerWorld(), .{ .dmg = SAC_HP + 1 }));
+    try std.testing.expect(sac.dying());
+    const after = foe.markOn(mul(sac.clutchPose(), sac.xform()), egg);
+    try std.testing.expect(mathx.lenV(mathx.subV(before, after)) < 0.0001);
+}
+
+test "both sizes spread their fangs from fixed sockets" {
+    for (FANG_PATHS) |paths| {
+        for (paths, [_]f32{ 1, -1 }) |path, side| {
+            const jaw = fangPose(path, side, 1);
+            try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(jaw, path[0]), path[0])) < 0.0001);
+            try std.testing.expect(side * (foe.markOn(jaw, path[3]).x - path[3].x) > 0.04);
+        }
     }
 }

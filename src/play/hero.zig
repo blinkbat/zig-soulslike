@@ -314,6 +314,11 @@ const ROLL_RISE_A = 0.70;
 const ROLL_RISE_B = 1.00;
 const ROLL_BRAKE_A = 0.50;
 const ROLL_BRAKE_B = 0.92;
+
+pub fn rollSpeed(u: f32) f32 {
+    const peak = ROLL_DIST / (ROLL_DUR * 0.5 * (ROLL_BRAKE_A + ROLL_BRAKE_B));
+    return peak * (1.0 - mathx.smoothstep(ROLL_BRAKE_A, ROLL_BRAKE_B, u));
+}
 const ROLL_HIP = 95.0;
 const ROLL_KNEE = 115.0;
 const ROLL_SPINE = 30.0;
@@ -799,7 +804,11 @@ pub fn fpMaxFrom(sheet: statsmod.Sheet, charm: item.Charm, perk: ptree.Bonus) f3
 }
 
 pub fn hpMaxOf(sheet: statsmod.Sheet, worn: Worn, perk: ptree.Bonus) f32 {
-    const eaten = charmOf(worn).hpFrac + perk.hpFrac;
+    return hpMaxFrom(sheet, charmOf(worn), perk);
+}
+
+pub fn hpMaxFrom(sheet: statsmod.Sheet, charm: item.Charm, perk: ptree.Bonus) f32 {
+    const eaten = charm.hpFrac + perk.hpFrac;
     return sheet.hp() * (1.0 - mathx.clampF(eaten, 0, POOL_EATEN_CAP));
 }
 
@@ -1137,7 +1146,7 @@ pub fn moveOf(b: Blade, heavy: bool) Move {
     return if (heavy) row.heavy else row.light;
 }
 
-/// Seconds a stroke takes at rest: the class's own clock times the weapon's `dur` dial. `Hero.atkDur` is this over the live haste.
+/// Seconds on the attack clock, which advances at the current haste.
 pub fn swingSecs(b: Blade, heavy: bool, row: item.Arm) f32 {
     return moveOf(b, heavy).t.dur * row.dur;
 }
@@ -1394,13 +1403,41 @@ pub fn pelvisChannels(phase: f32, m: f32, fwdB: f32, latB: f32, aprot: f32) Pelv
     };
 }
 
-pub fn deadLegs(wx: *[N]rl.Matrix, rest: [N]rl.Vector3, dk: f32) void {
-    setHumanoid(wx, HIPL, rest, mul(rx(-58.0 * dk), rz(-3.0)));
-    setHumanoid(wx, KNEEL, rest, rx(8.0 + 98.0 * dk));
-    setHumanoid(wx, ANKL, rest, ry(7.0));
-    setHumanoid(wx, HIPR, rest, mul(rx(-50.0 * dk), rz(3.0)));
-    setHumanoid(wx, KNEER, rest, rx(8.0 + 90.0 * dk));
-    setHumanoid(wx, ANKR, rest, ry(-7.0));
+pub fn deadLegs(wx: anytype, rest: anytype, soles: [2]SolePatch, floor: f32, facing: f32, dk: f32) void {
+    const root = wx[ROOT];
+    const fs = mathx.lenV(v3(root.m0, root.m1, root.m2));
+    const forward = mathx.headingDir(facing);
+    const lateral = v3(forward.z, 0, -forward.x);
+    const slide = mathx.smoothstep(0.12, 0.96, dk);
+    for (soles, [_]f32{ 1, -1 }, [_]usize{ HIPL, HIPR }, [_]usize{ KNEEL, KNEER }) |sole, side, hip, knee| {
+        const length = fs * (rest[hip].y - rest[sole.bone].y);
+        const out = mathx.scaleV(lateral, side);
+        const lead: f32 = if (side > 0) 0.57 else -0.22;
+        const spread: f32 = if (side > 0) 0.15 else 0.43;
+        var ankle = mathx.addV(v3(root.m12, floor + fs * sole.drop, root.m14), mathx.scaleV(lateral, rest[hip].x * fs));
+        ankle = mathx.addV(ankle, mathx.scaleV(mathx.addV(mathx.scaleV(forward, lead), mathx.scaleV(out, spread)), slide * length));
+        const toe = mathx.addV(forward, mathx.scaleV(out, 0.12 + spread * slide));
+        const hint = mathx.addV(toe, mathx.scaleV(out, spread * dk));
+        legTo(wx, rest, hip, knee, sole.bone, ankle, hint, v3(0, -1, 0), toe);
+    }
+}
+
+test "collapse folds both knees above the floor and carries the soles down with the fade" {
+    const rest = restHumanoid(HIP_HALF, SHOULDER_HALF, H);
+    for ([_]f32{ 0.55, 1, 2.4 }) |fs| {
+        for (0..65) |i| {
+            const k = @as(f32, @floatFromInt(i)) / 64;
+            var wx: [N]rl.Matrix = undefined;
+            const floor = 3 - 0.55 * fs * mathx.smoothstep(0.8, 1, k);
+            wx[ROOT] = rootChain(fs, .{ .pelvY = mathx.lerpF(rest[ROOT].y, 0.16 * H, k), .roll = 12 * k, .pitch = 24 * k }, 73, v3(2, floor, -3));
+            deadLegs(&wx, rest, BOOT_SOLE, floor, mathx.radians(73), k);
+            for (BOOT_SOLE, [_]usize{ KNEEL, KNEER }) |sole, knee| {
+                const y = soleDepth(&wx, &.{sole});
+                try std.testing.expect(y >= floor - 0.0001 and y <= floor + 0.002);
+                try std.testing.expect(wx[knee].m13 > floor + 0.07 * fs);
+            }
+        }
+    }
 }
 
 const rx = mathx.rx;
@@ -2046,8 +2083,7 @@ pub const Hero = struct {
         self.tickClocks(dt);
         self.facing = mathx.approachAngle(self.facing, self.rollYaw, dt * ROLL_YAW_RATE);
         const u = mathx.clampF(self.rollT / ROLL_DUR, 0, 1);
-        const peak = ROLL_DIST / (ROLL_DUR * 0.5 * (ROLL_BRAKE_A + ROLL_BRAKE_B));
-        const speed = peak * (1.0 - mathx.smoothstep(ROLL_BRAKE_A, ROLL_BRAKE_B, u));
+        const speed = rollSpeed(u);
         const moved = speed * dt;
         mathx.stepXZ(&self.pos, self.rollDir, moved, bounds);
         self.speed = speed;
@@ -2757,9 +2793,10 @@ pub const Hero = struct {
         self.tickClocks(dt);
         const tm = self.swingMove().t;
         const dur: f32 = self.atkDur(self.atkHeavy);
+        const haste = self.vit.hasteMult();
         const u = mathx.clampF(self.atkT / dur, 0, 1);
         const feet: f32 = if (self.snared()) 0 else self.vit.travelMult();
-        const speed: f32 = if (u >= tm.travelA and u < tm.travelB) feet * tm.lunge / ((tm.travelB - tm.travelA) * dur) else 0;
+        const speed: f32 = if (u >= tm.travelA and u < tm.travelB) feet * tm.lunge * haste / ((tm.travelB - tm.travelA) * dur) else 0;
         const moved = speed * dt;
         mathx.stepXZ(&self.pos, mathx.headingDir(self.facing), moved, bounds);
         self.speed = speed;
@@ -2768,7 +2805,7 @@ pub const Hero = struct {
         if (faceYaw) |ty| {
             if (u >= tm.recovA) self.facing = mathx.approachAngle(self.facing, ty, dt * ATK_RETRACK);
         }
-        self.atkT += dt;
+        self.atkT += dt * haste;
         const chain: f32 = tm.chain;
         const wasLight = !self.atkHeavy;
         const wasAlt = self.atkAlt;
@@ -3382,7 +3419,7 @@ pub const Hero = struct {
     }
 
     pub fn atkDur(self: *const Hero, heavy: bool) f32 {
-        return swingSecs(self.heldBlade(), heavy, self.swingRow()) / self.vit.hasteMult();
+        return swingSecs(self.heldBlade(), heavy, self.swingRow());
     }
 
     pub fn shotDur(self: *const Hero, aimed: bool) f32 {
@@ -4619,6 +4656,38 @@ pub fn legChain(wx: []rl.Matrix, rest: []const rl.Vector3, groundY: f32, ph: f32
     }
 }
 
+pub fn foeLegPair(wx: []rl.Matrix, rest: []const rl.Vector3, groundY: f32, ph: f32, m: f32, runB: f32, sag: f32, lat: f32, soles: [2]SolePatch) void {
+    legPair(wx, rest, groundY, ph, m, runB, sag, lat, soles);
+    for (soles, [_]usize{ HIPL, HIPR }, [_]usize{ KNEEL, KNEER }) |sole, hip, knee| {
+        const depth = groundY - soleDepth(wx, &.{sole});
+        if (depth <= 0.0001) continue;
+        const foot = wx[sole.bone];
+        const fs = mathx.lenV(v3(foot.m4, foot.m5, foot.m6));
+        const flat = mathx.smoothstep(0, 0.025 * fs, depth);
+        const front = mathx.normV(v3(foot.m8, foot.m9, foot.m10));
+        const toe = mathx.lerpV(front, mathx.normV(v3(front.x, 0, front.z)), flat);
+        const down = mathx.lerpV(mathx.normV(v3(-foot.m4, -foot.m5, -foot.m6)), v3(0, -1, 0), flat);
+        const y = mathx.lerpF(foot.m13 + depth, groundY + sole.drop * fs, flat);
+        const hint = v3(wx[hip].m8, wx[hip].m9, wx[hip].m10);
+        legTo(wx, rest, hip, knee, sole.bone, v3(foot.m12, y, foot.m14), hint, down, toe);
+    }
+}
+
+test "broad feet clear the ground through a crouched diagonal stride" {
+    const rest = restHumanoid(HIP_HALF, SHOULDER_HALF, H);
+    var soles = BOOT_SOLE;
+    for (&soles) |*s| s.toe = 0.22 * H;
+    for ([_]f32{ 0.6, 1, 1.7 }) |fs| {
+        for (0..96) |i| {
+            const phase = @as(f32, @floatFromInt(i)) / 96;
+            var wx: [N]rl.Matrix = undefined;
+            wx[ROOT] = rootChain(fs, .{ .pelvY = rest[ROOT].y - 0.05, .roll = 4 }, 23, v3(0, 2, 1));
+            foeLegPair(&wx, &rest, 2, phase, 0.86, 0, 0.8, -0.6, soles);
+            try std.testing.expect(soleDepth(&wx, &soles) >= 2 - 0.001 * fs);
+        }
+    }
+}
+
 pub fn legPair(wx: []rl.Matrix, rest: []const rl.Vector3, groundY: f32, ph: f32, m: f32, runB: f32, sag: f32, lat: f32, soles: [2]SolePatch) void {
     legChain(wx, rest, groundY, ph, m, runB, sag, lat, 1.0, HIPL, KNEEL, soles[0]);
     legChain(wx, rest, groundY, ph + 0.5, m, runB, sag, lat, -1.0, HIPR, KNEER, soles[1]);
@@ -5306,6 +5375,24 @@ fn testHero() Hero {
     return h;
 }
 
+test "gaining and purging haste mid-swing keeps one continuous hit window" {
+    var h = testHero();
+    h.startAttack(.heavy);
+    const dt = 1.0 / 60.0;
+    for (0..6) |_| h.updateAttack(dt, 1000, null);
+    h.doseSelf(.berserk, combat.ailRow(.berserk).max);
+    _ = h.tickPoison(dt);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.10), h.atkT / h.atkDur(true), 1e-5);
+    for (0..18) |_| h.updateAttack(dt, 1000, null);
+    try std.testing.expect(h.hitActive());
+    for (0..6) |_| h.updateAttack(dt, 1000, null);
+    try std.testing.expect(!h.hitActive());
+    h.purgePoison();
+    try std.testing.expect(!h.hitActive());
+    h.updateAttack(dt, 1000, null);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.10 + 0.40 * combat.BERSERK_HASTE + dt), h.atkT, 1e-5);
+}
+
 test "A BUFFERED PRESS THE BAR WILL REFUSE DOES NOT TAKE THE CHAIN EXIT" {
     var h = testHero();
     h.startAttack(.light);
@@ -5724,13 +5811,12 @@ test "roll knots are ordered and the somersault lands exactly 360 before the ris
 }
 
 test "roll travel: the brake profile integrates to ROLL_DIST" {
-    const peak = ROLL_DIST / (ROLL_DUR * 0.5 * (ROLL_BRAKE_A + ROLL_BRAKE_B));
     const steps: f32 = 20000;
     var dist: f64 = 0;
     var i: f32 = 0.5;
     while (i < steps) : (i += 1) {
         const u = i / steps;
-        dist += peak * (1.0 - mathx.smoothstep(ROLL_BRAKE_A, ROLL_BRAKE_B, u)) * (ROLL_DUR / steps);
+        dist += rollSpeed(u) * (ROLL_DUR / steps);
     }
     try std.testing.expectApproxEqAbs(@as(f64, ROLL_DIST), dist, 1e-3);
 }

@@ -320,9 +320,9 @@ const TRAIL_OFF = [TRAIL_N]f32{ -28.0, 4.0, 26.0 };
 const TRAIL_LEN = [TRAIL_N]f32{ 0.82, 1.05, 0.72 };
 const TRAIL_STIFF = [TRAIL_N]f32{ 32.0, 38.0, 46.0 };
 const TRAIL_ZETA: f32 = 0.42;
-const TRAIL_DRAG: f32 = 14.0;
+const TRAIL_DRAG: f32 = 2.8;
 const TRAIL_FLARE: f32 = 26.0;
-const HEM_DRAG = 13.0;
+const HEM_DRAG = 7.0;
 const HEM_EASE = 6.0;
 const HEM_SETTLE = 3.2;
 const HEM_SWAY = 2.0;
@@ -330,6 +330,10 @@ const HEM_RATE = anim.Rate.eased(HEM_EASE, HEM_SETTLE);
 
 const ORB_AT = v3(0, -0.062 * H, 0.052 * H);
 const ORB_R = 0.052 * H;
+const SEPALS = 5;
+const SEPAL_TIP = v3(0, 0.08 * ORB_R, 1.48 * ORB_R);
+const HEM_DROP = 0.558 * H;
+const HEM_RAD = 0.33 * H;
 
 // Arm channels, the necromancer's conventions: `rx(-sh)` raises an arm forward, `el` is flexion, `abd` is out from the side.
 const CARRY_ORB_SH = -20.0;
@@ -429,6 +433,7 @@ fn easeTo(cur: f32, target: f32, e: f32) f32 {
 pub const Model = struct {
     bone: [N]rl.Mesh,
     hem: rl.Mesh,
+    sepal: rl.Mesh,
     trail: [TRAIL_N]rl.Mesh,
     mat: rl.Material,
 
@@ -455,7 +460,7 @@ pub const Model = struct {
         bone[ORB] = orbMesh();
         var trail: [TRAIL_N]rl.Mesh = undefined;
         inline for (0..TRAIL_N) |i| trail[i] = trailMesh(i);
-        return .{ .bone = bone, .hem = hemMesh(), .trail = trail, .mat = mat };
+        return .{ .bone = bone, .hem = hemMesh(), .sepal = sepalMesh(), .trail = trail, .mat = mat };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
@@ -463,6 +468,7 @@ pub const Model = struct {
     pub fn draw(self: *const Model, d: *const Druidess) void {
         for (0..N) |i| rl.drawMesh(self.bone[i], self.mat, d.xf[i]);
         rl.drawMesh(self.hem, self.mat, d.hemMat);
+        for (d.sepalMat) |xf| rl.drawMesh(self.sepal, self.mat, xf);
         for (0..TRAIL_N) |i| rl.drawMesh(self.trail[i], self.mat, d.trailMat[i]);
     }
 };
@@ -540,9 +546,11 @@ pub const Druidess = struct {
     headYaw: f32 = 0,
     /// 0..1, how lit the orb is: the gather of a cast and the whole of the channel.
     glow: f32 = 0,
+    petal: anim.Spring = .{},
+    sepalMat: [SEPALS]rl.Matrix = undefined,
     hemLean: f32 = 0,
     hemSpring: anim.Spring = .{},
-    trailDrag: f32 = 0,
+    trailDrag: anim.Spring = .{},
     trailSpring: [TRAIL_N]anim.Spring = [_]anim.Spring{.{}} ** TRAIL_N,
 
     phase: f32 = 0,
@@ -864,6 +872,7 @@ pub const Druidess = struct {
         heromod.advanceGait(&self.phase, &self.moving, &self.fwdB, &self.latB, &self.speedS, dt, movedDist / self.scale, moveSpeed, moveYaw, self.facing);
         self.tickHem(dt, moveSpeed);
         self.tickTrails(dt, moveSpeed);
+        _ = self.petal.step(if (self.state == .dead) 0 else self.glow, 260, 0.57, dt);
         self.pose();
         self.takeParry();
         self.tryHit(blade);
@@ -1141,6 +1150,7 @@ pub const Druidess = struct {
         self.state = .vine_wind;
         self.t = mathx.clampF(u, 0, 1) * VINE_WIND;
         self.setWind(1.0, self.t / VINE_WIND);
+        self.petal.set(self.glow);
         self.pose();
     }
 
@@ -1327,7 +1337,7 @@ pub const Druidess = struct {
         /// THREE SPRINGS ON HER HEADING: each tail chases her facing through its own stiffness and rings past it.
     fn tickTrails(self: *Druidess, dt: f32, speed: f32) void {
         const drag = TRAIL_DRAG * mathx.clampF(speed / WALK_SPEED, 0, 1) - TRAIL_FLARE * mathx.clampF(self.hop / LEAP_ARC.up, 0, 1);
-        self.trailDrag = easeTo(self.trailDrag, drag, dt * 5.0);
+        _ = self.trailDrag.step(drag, 132, 0.63, dt);
         // THE HEM'S SPRING, not a second one written out beside it: hand-rolled this took ONE frame-sized Euler step, so the ring differed at 30 and
         // at 144 and a hitch past 295 ms detonated it. The target is the facing carried into each tail's own branch — the error is wrapped, the state is not.
         for (&self.trailSpring, TRAIL_STIFF) |*s, stiff| {
@@ -1364,28 +1374,46 @@ pub const Druidess = struct {
             .pelvY = pelvY,
             .lift = sink,
         }, facingDeg, self.pos);
-        if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y + self.hop, self.phase, m, 0, self.fwdB, self.latB, solePatches);
+        if (dead) {
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink, self.facing, dk);
+        } else {
+            heromod.foeLegPair(&wx, &self.rest, self.pos.y + self.hop, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         }
-        self.poseUpper(&wx, dk, stun, dead, pel.prot);
+        self.poseUpper(&wx, dk, stun, pel.prot);
         self.xf = wx;
-        self.chainHem();
-        self.chainTrails(fs);
-    }
-
-    fn chainHem(self: *Druidess) void {
-        self.hemMat = foe.hemXform(self.xf[ROOT], self.hemLean, self.phase, self.moving, HEM_SWAY);
-    }
-
-    fn chainTrails(self: *Druidess, fs: f32) void {
-        const at = foe.markOn(self.xf[ROOT], mathx.zero3);
-        for (0..TRAIL_N) |i| {
-            const yaw = mathx.degrees(self.trailSpring[i].v) + TRAIL_OFF[i];
-            self.trailMat[i] = mul(mul(scaleM(fs, fs, fs), mul(rx(self.trailDrag + self.hemLean * 0.5), ry(yaw))), heromod.rootAt(at));
+        self.chainHem(self.pos.y + sink);
+        self.chainTrails(fs, self.pos.y + sink);
+        for (&self.sepalMat, 0..) |*xf, i| {
+            const n: f32 = @floatFromInt(i);
+            const a = 72 * n + 6 * mathx.sinf(n * 2.4);
+            const fold = self.petal.v * (45 + 7 * mathx.sinf(n * 1.8 + self.seed));
+            const pivot = v3(0, 0.81 * ORB_R, -0.46 * ORB_R);
+            const ring = mathx.placeAt(ORB_AT, rz(a), wx[ORB]);
+            xf.* = mathx.placeAt(pivot, rx(-fold), ring);
         }
     }
 
-    fn poseUpper(self: *Druidess, wx: *[N]rl.Matrix, dk: f32, stun: f32, dead: bool, prot: f32) void {
+    fn chainHem(self: *Druidess, floor: f32) void {
+        const drape = foe.hemXform(self.xf[ROOT], self.hemLean, self.phase, self.moving, HEM_SWAY);
+        self.hemMat = foe.floorDrape(drape, floor, HEM_DROP, HEM_RAD);
+    }
+
+    fn chainTrails(self: *Druidess, fs: f32, floor: f32) void {
+        const at = foe.markOn(self.xf[ROOT], mathx.zero3);
+        const height = (at.y - floor) / fs;
+        const drop = mathx.clampF(height / self.rest[ROOT].y, 0.05, 1);
+        for (0..TRAIL_N) |i| {
+            const drift = mathx.sinf(self.elapsed * 1.24 - @as(f32, @floatFromInt(i)) * 1.7 + self.seed * 5.3);
+            const yaw = mathx.degrees(self.trailSpring[i].v) + TRAIL_OFF[i] + 2.1 * drift * (1 - self.moving);
+            const rear = (0.648 + TRAIL_LEN[i]) * H;
+            const slack = @max(0, height - self.rest[ROOT].y);
+            const limit = -mathx.degrees(std.math.atan2(slack, rear));
+            const tilt = @max(limit, self.trailDrag.v + self.hemLean * 0.16);
+            self.trailMat[i] = mul(mul(scaleM(fs, fs * drop, fs), mul(rx(tilt), ry(yaw))), heromod.rootAt(at));
+        }
+    }
+
+    fn poseUpper(self: *Druidess, wx: *[N]rl.Matrix, dk: f32, stun: f32, prot: f32) void {
         const rest = self.rest;
         const twoPi = std.math.tau;
         const m = self.moving * (1.0 - dk);
@@ -1414,7 +1442,6 @@ pub const Druidess = struct {
             rz(wonk - 1.2 * swyLag - 0.8 * nod + 4.6 * art.glance(self.elapsed * 0.47, self.seed) * (1 - dk)),
         ));
 
-        if (dead) heromod.deadLegs(wx, rest, dk);
 
         const armStun = -60.0 * stun;
         const swing = -9.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -1911,6 +1938,15 @@ fn drawSnare(v: *const Vine) void {
     }
 }
 
+fn sepalMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.plant);
+    const bend = v3(0.19 * ORB_R, 0.57 * ORB_R, 0.87 * ORB_R);
+    art.plume(&b, mathx.zero3, bend, SEPAL_TIP, v3(0.41 * ORB_R, 0, 0), ROT, rgba(132, 91, 37, 255));
+    b.addBlob(SEPAL_TIP, v3(0.078 * ORB_R, 0.082 * ORB_R, 0.106 * ORB_R), 5, 8, EYE);
+    return b.toMesh();
+}
+
 fn orbMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0xD001);
@@ -1925,15 +1961,9 @@ fn orbMesh() rl.Mesh {
         b.addBlob(p, v3(ORB_R * 0.22, ORB_R * 0.14, ORB_R * 0.22), 3, 6, ORB_VEIN);
     }
     b.setMat(.flame);
-    b.addBlob(ORB_AT, v3(ORB_R * 0.46, ORB_R * 0.46, ORB_R * 0.46), 4, 8, mathx.withAlpha(CHAOS_CORE, 200));
-    b.setMat(.skin);
-    i = 0;
-    while (i < 4) : (i += 1) {
-        const a = -0.9 + 0.6 * @as(f32, @floatFromInt(i));
-        const from = v3(ORB_AT.x + mathx.cosf(a) * ORB_R * 0.5, ORB_AT.y + ORB_R * 0.7, ORB_AT.z - ORB_R * 0.3);
-        const to = v3(ORB_AT.x + mathx.cosf(a) * ORB_R * 1.02, ORB_AT.y + ORB_R * 0.1, ORB_AT.z + mathx.sinf(a) * ORB_R * 0.6);
-        b.addCapsule(from, to, 0.0062 * H, 0.0046 * H, 5, SKIN_DK);
-    }
+    const eye = mathx.addV(ORB_AT, v3(0, 0, ORB_R * 0.915));
+    b.addBlob(eye, v3(ORB_R * 0.41, ORB_R * 0.55, ORB_R * 0.17), 8, 14, EYE);
+    b.addBlob(mathx.addV(eye, v3(0, 0, ORB_R * 0.12)), v3(0.11 * ORB_R, 0.33 * ORB_R, 0.08 * ORB_R), 6, 10, ORB_SHELL);
     return b.toMesh();
 }
 
@@ -1949,14 +1979,24 @@ fn abdomenMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0xD002);
     b.setMat(.cloth);
-    b.addBlob(v3(0, -0.004 * H, 0), v3(0.080 * H, 0.084 * H, 0.066 * H), 4, 10, ROBE);
-    b.addBlob(v3(0, 0.046 * H, 0), v3(0.084 * H, 0.056 * H, 0.068 * H), 4, 9, ROBE_LT);
+    propart.clothInto(&b, &.{
+        .{ 0, -0.108, 0, 0.076, 0.067 },
+        .{ 0, -0.073, 0, 0.091, 0.080 },
+        .{ 0.002, -0.018, 0, 0.073, 0.063 },
+        .{ -0.002, 0.040, 0.004, 0.084, 0.070 },
+        .{ 0, 0.088, 0, 0.069, 0.056 },
+    }, 0xD002, ROBE, ROBE_LT, .{ .scale = H });
     b.setMat(.leather);
-    b.addCapsule(v3(-0.090 * H, -0.018 * H, 0.010 * H), v3(0.090 * H, -0.024 * H, 0.010 * H), 0.012 * H, 0.012 * H, 7, CORD);
+    propart.clothInto(&b, &.{
+        .{ 0, -0.043, 0, 0.087, 0.076 },
+        .{ 0, -0.020, 0, 0.079, 0.070 },
+        .{ 0, -0.006, 0, 0.081, 0.070 },
+    }, 0xD02B, ROT, CORD, .{ .scale = H, .ragged = true, .hemLo = -0.008, .hemHi = 0.005 });
+    b.addBlob(v3(-0.021 * H, -0.026 * H, 0.067 * H), v3(0.018 * H, 0.022 * H, 0.010 * H), 6, 11, ORB_SHELL);
     var i: u32 = 0;
     while (i < 4) : (i += 1) {
         const x = rng.range(-0.06, 0.06) * H;
-        b.addCapsule(v3(x, -0.026 * H, 0.060 * H), v3(x + rng.signed() * 0.02 * H, -0.026 * H - rng.range(0.06, 0.13) * H, 0.066 * H), 0.007 * H, 0.005 * H, 5, CORD);
+        b.addCapsule(v3(x, -0.026 * H, 0.060 * H), v3(x + rng.signed() * 0.02 * H, -0.026 * H - rng.range(0.06, 0.13) * H, 0.098 * H), 0.007 * H, 0.005 * H, 5, CORD);
     }
     return b.toMesh();
 }
@@ -1971,7 +2011,8 @@ fn chestMesh() rl.Mesh {
     const shx = SHOULDER_HALF * H;
     const shy = (0.818 - 0.760) * H;
     b.addCapsule(v3(-shx, shy, 0), v3(shx, shy, 0), 0.036 * H, 0.036 * H, 8, ROBE);
-    b.addSkirt(v3(0, 0.074 * H, 0), 0.062 * H, 0.096 * H, 0.118 * H, 0.008 * H, 10, ROBE_DK, &rng);
+    art.ruff(&b, v3(0, 0.084 * H, 0), 0.053 * H, 0.047 * H, ROBE_DK, rgba(86, 65, 19, 255), .{ .count = 21, .seed = 0xD003, .reach = 0.103 * H, .fall = 0.129 * H, .width = 0.031 * H, .sweep = -0.76 });
+    b.addBlob(v3(0, 0.044 * H, 0.082 * H), v3(0.018 * H, 0.028 * H, 0.012 * H), 7, 10, ORB_SHELL);
     var i: u32 = 0;
     while (i < 5) : (i += 1) {
         const a = rng.angle();
@@ -1990,6 +2031,15 @@ fn neckMesh() rl.Mesh {
 fn hoodMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0xD004);
+    b.setMat(.cloth);
+    for ([_]f32{ -1, 1 }) |s| {
+        const brow = v3(s * 0.042 * H, 0.040 * H, 0.052 * H);
+        const temple = v3(s * 0.053 * H, -0.003 * H, 0.041 * H);
+        b.addCapsule(v3(0, 0.049 * H, 0.060 * H), brow, 0.006 * H, 0.008 * H, 9, CORD);
+        b.addCapsule(brow, temple, 0.008 * H, 0.005 * H, 9, CORD);
+        art.plume(&b, temple, v3(s * 0.041 * H, -0.029 * H, 0.060 * H), v3(s * 0.032 * H, -0.067 * H, 0.047 * H), v3(0.011 * H, 0, 0.005 * H), CORD, ROT);
+    }
+    b.addBlob(v3(0, 0.044 * H, 0.063 * H), v3(0.009 * H, 0.014 * H, 0.006 * H), 7, 11, EYE);
     b.setMat(.skin);
     b.addBlob(v3(0, 0.020 * H, 0.012 * H), v3(0.046 * H, 0.054 * H, 0.050 * H), 5, 11, SKIN);
     b.addBlob(v3(0, -0.002 * H, 0.046 * H), v3(0.030 * H, 0.026 * H, 0.020 * H), 4, 8, SKIN_DK);
@@ -2066,6 +2116,18 @@ fn handMesh(side: f32) rl.Mesh {
     var rng = mathx.Rng.init(if (side > 0) 0xD007 else 0xD008);
     b.setMat(.skin);
     b.addBlob(v3(0, -0.026 * H, 0.006 * H), v3(0.020 * H, 0.026 * H, 0.016 * H), 4, 8, SKIN);
+    if (side < 0) {
+        for ([_]f32{ -0.80, -0.24, 0.29, 0.88 }) |a| {
+            const radial = v3(@sin(a), -@cos(a), 0);
+            var from = v3(radial.x * 0.018 * H, -0.041 * H, 0.003 * H);
+            for ([_]f32{ 0.4, 0.96, 1.51 }) |phi| {
+                const p = mathx.addV(ORB_AT, mathx.scaleV(v3(radial.x * @sin(phi), radial.y * @sin(phi), -@cos(phi)), 1.06 * ORB_R));
+                b.addCapsule(from, p, 0.0059 * H, 0.0049 * H, 7, SKIN_DK);
+                from = p;
+            }
+        }
+        return b.toMesh();
+    }
     var i: u32 = 0;
     while (i < 4) : (i += 1) {
         const x = (-1.5 + @as(f32, @floatFromInt(i))) * 0.0095 * H;
@@ -2075,37 +2137,44 @@ fn handMesh(side: f32) rl.Mesh {
     return b.toMesh();
 }
 
-/// From the hip down past the feet and OUT. `-0.030·H` under the sole plane is the drag.
 fn hemMesh() rl.Mesh {
     var b = Builder.figure();
+    hemInto(&b);
+    return b.toMesh();
+}
+
+fn hemInto(b: *Builder) void {
     var rng = mathx.Rng.init(0xD009);
     b.setMat(.cloth);
     const bot = -REST[ROOT].y;
     const knee = -0.56 * REST[ROOT].y;
-    propart.clothInto(&b, &.{
-        .{ 0.003, -0.534, -0.019, 0.216, 0.210 },
-        .{ -0.004, -0.440, -0.011, 0.177, 0.164 },
-        .{ 0.002, -0.293, -0.004, 0.139, 0.132 },
-        .{ 0, -0.115, 0, 0.109, 0.106 },
-        .{ 0, -0.052, 0, 0.103, 0.089 },
-        .{ 0, 0.018, 0, 0.089, 0.086 },
+    propart.clothInto(b, &.{
+        .{ 0.003, -0.534, 0.024, 0.276, 0.282 },
+        .{ -0.004, -0.440, 0.032, 0.253, 0.255 },
+        .{ 0.002, -0.293, 0.017, 0.202, 0.185 },
+        .{ 0, -0.196, 0.041, 0.177, 0.171 },
+        .{ 0, -0.115, 0.012, 0.156, 0.14 },
+        .{ 0, -0.052, 0, 0.142, 0.106 },
+        .{ 0, 0.004, 0, 0.135, 0.098 },
+        .{ 0, 0.059, 0, 0.107, 0.088 },
+        .{ 0, 0.078, 0, 0.087, 0.075 },
     }, 0xD009, HEM, ROBE_LT, .{ .scale = H, .sides = 36, .fold = 0.052, .ragged = true });
     var i: u32 = 0;
     while (i < 7) : (i += 1) {
         const a = rng.angle();
-        const r0 = 0.10 * H;
-        const r1 = rng.range(0.19, 0.24) * H;
+        const r0 = 0.16 * H;
+        const r1 = rng.range(0.251, 0.288) * H;
         const from = v3(mathx.cosf(a) * r0, knee + rng.range(0.0, 0.06) * H, mathx.sinf(a) * r0);
-        const to = v3(mathx.cosf(a + rng.range(-0.3, 0.3)) * r1, bot + rng.range(-0.01, 0.03) * H, mathx.sinf(a + rng.range(-0.3, 0.3)) * r1);
+        const end = a + rng.range(-0.3, 0.3);
+        const to = v3(mathx.cosf(end) * r1, bot + rng.range(-0.01, 0.03) * H, mathx.sinf(end) * r1 + 0.024 * H);
         b.addCapsule(from, to, 0.012 * H, 0.008 * H, 5, if (rng.float() < 0.5) ROBE_DK else ROT);
     }
     i = 0;
     while (i < 6) : (i += 1) {
         const a = rng.angle();
-        const rr = 0.205 * H;
-        b.addBlob(v3(mathx.cosf(a) * rr, bot + rng.range(0.006, 0.05) * H, mathx.sinf(a) * rr), v3(rng.range(0.016, 0.030) * H, rng.range(0.010, 0.020) * H, rng.range(0.014, 0.026) * H), 3, 7, if (rng.float() < 0.5) ROT else ROBE_LT);
+        const rr = 0.270 * H;
+        b.addBlob(v3(mathx.cosf(a) * rr, bot + rng.range(0.006, 0.05) * H, mathx.sinf(a) * rr + 0.024 * H), v3(rng.range(0.016, 0.030) * H, rng.range(0.010, 0.020) * H, rng.range(0.014, 0.026) * H), 3, 7, if (rng.float() < 0.5) ROT else ROBE_LT);
     }
-    return b.toMesh();
 }
 
 /// One tail of the tangle, authored in a frame at the ROOT pointing straight back (-Z): it drops off the hip to the ground and runs on along it.
@@ -2120,13 +2189,13 @@ fn trailMesh(comptime i: usize) rl.Mesh {
     for (0..19) |k| {
         const t = @as(f32, @floatFromInt(k)) / 18;
         const drop = mathx.smoothstep(0, 0.55, t);
-        const width = (0.082 + 0.054 * drop - 0.093 * t * t) * H;
-        const sweep = 0.060 * H * t * @sin(t * 9 + wave);
+        const width = (0.079 + 0.068 * drop - 0.126 * t * t) * H;
+        const sweep = 0.108 * H * t * @sin(t * 9 + wave);
         var row: [7]rl.Vector3 = undefined;
         for (&row, 0..) |*p, j| {
             const x = @as(f32, @floatFromInt(j)) / 3.0 - 1;
             const fold = (0.012 + 0.008 * (1 - t)) * H * @sin(8 * x + wave + 5 * t);
-            const fray = if (k == 18) rng.range(0, 0.058) * H else 0;
+            const fray = if (k == 18) (rng.range(0, 0.053) + 0.077 * @abs(x)) * H else 0;
             p.* = v3(sweep + x * width, mathx.lerpF(-0.034 * H, floor, drop) + fold, -0.088 * H - (0.56 * H + len) * t + fray);
         }
         if (k > 0) {
@@ -2142,6 +2211,42 @@ fn trailMesh(comptime i: usize) rl.Mesh {
     return b.toMesh();
 }
 
+
+test "druidess hem vertices clear the floor through a turn and collapse" {
+    var b = Builder.figure();
+    defer b.deinit();
+    hemInto(&b);
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |scale| {
+        var d = Druidess.spawn(v3(0, 1, 0), 0.7, scale, 0.5);
+        for (0..32) |i| {
+            d.phase = @as(f32, @floatFromInt(i % 16)) / 16;
+            d.sideLean = 12 * @sin(d.phase * std.math.tau);
+            d.hemLean = 8 * @cos(d.phase * std.math.tau);
+            d.moving = 1;
+            if (i >= 16) {
+                d.state = .dead;
+                d.t = d.phase * DEATH_DUR;
+            }
+            d.pose();
+            for (0..b.vertCount()) |j| {
+                const p = b.pos.items[3 * j ..][0..3];
+                try std.testing.expect(foe.markOn(d.hemMat, v3(p[0], p[1], p[2])).y >= d.pos.y - 0.0001);
+            }
+        }
+    }
+}
+
+test "the casting bud opens around the held orb" {
+    var d = Druidess.spawn(mathx.zero3, 0.7, 1, 0.4);
+    const bud = d.sepalMat;
+    const center = d.orbWorld();
+    d.stageGather(1);
+    for (d.sepalMat, bud) |xf, old| {
+        const closed = mathx.lenV(mathx.subV(foe.markOn(old, SEPAL_TIP), center));
+        const open = mathx.lenV(mathx.subV(foe.markOn(xf, SEPAL_TIP), d.orbWorld()));
+        try std.testing.expect(open > closed + 0.025);
+    }
+}
 
 test "IT IS A BOSS, ON THE FOREST'S CURVE, AND ITS MARK STANDS INSIDE ITS HURT SPHERE" {
     var d = Druidess.spawn(mathx.zero3, 0, 1.0, 0.3);

@@ -29,7 +29,7 @@ pub const H: f32 = 1.05;
 
 const N = 3;
 const BODY = 0;
-/// The nucleus, drawn THROUGH the body. It is the lock point.
+/// The nucleus is the lock point.
 const NUC = 1;
 /// The protrusion. Authored along local +Z at `PROT_LEN` and TELESCOPED by one Z scale (`fenlurker`'s law): the tip travels a straight line and `ext` stays LINEAR in its distance, which is what lets `toImpact` be solved rather than searched.
 const PROT = 2;
@@ -40,14 +40,12 @@ const PROT_Y: f32 = 0.36 * H;
 
 const REST = [N]rl.Vector3{
     v3(0, 0, 0),
-    v3(0.03 * H, 0.58 * H, 0.05 * H),
+    v3(0.03 * H, 0.591 * H, 0.108 * H),
     v3(0, PROT_Y, 0),
 };
 
-const Hull = foe.Hull;
-const HULLS = [_]Hull{
-    .{ .bone = BODY, .center = v3(0, 0.34 * H, 0), .radii = v3(0.40 * H, 0.33 * H, 0.40 * H) },
-};
+const HULL_CENTER = v3(0, 0.34 * H, 0);
+const HULL_RADII = v3(0.40 * H, 0.33 * H, 0.40 * H);
 
 // Alpha is the EMISSIVE channel, not transparency, so matter wants 248+. Albedos solved off a sampled render:
 // screen = 255*(albedo*1.72/255)^(1/2.2) — these come back ~(52,97,71) lit and (40,76,55) in the sag.
@@ -93,8 +91,6 @@ const SPLIT_SET: f32 = 0.34;
 const LEAF_HP_FLOOR: f32 = 16.0;
 /// How far the mass spreads ACROSS its facing and draws in ALONG it at the peak of the split, as a share of its width.
 const PINCH_SPREAD: f32 = 0.34;
-/// Metres of stature the nucleus is dragged aside through the split.
-const PINCH_PULL: f32 = 0.16;
 
 comptime {
     std.debug.assert(GENS >= 2);
@@ -209,7 +205,11 @@ pub const Model = struct {
         self.mat.shader = sh;
     }
     pub fn draw(self: *const Model, s: *const Slime) void {
-        rl.drawMesh(self.bone[BODY], self.mat, s.xf[BODY]);
+        rl.drawMesh(self.bone[BODY], self.mat, s.skin);
+        if (s.budding) {
+            for (s.buds) |bud| rl.drawMesh(self.bone[BODY], self.mat, bud);
+            rl.drawMesh(self.bone[NUC], self.mat, s.twin);
+        }
         rl.drawMesh(self.bone[NUC], self.mat, s.xf[NUC]);
         // At `ext` 0 the shaft is inside the mass: drawing it is a spike through the body's own face.
         if (s.ext > 0.02) rl.drawMesh(self.bone[PROT], self.mat, s.xf[PROT]);
@@ -267,6 +267,10 @@ pub const Slime = struct {
     aiRng: mathx.Rng = mathx.Rng.init(2),
 
     xf: [N]rl.Matrix = undefined,
+    skin: rl.Matrix = undefined,
+    buds: [2]rl.Matrix = undefined,
+    twin: rl.Matrix = undefined,
+    budding: bool = false,
 
     pub fn spawn(home: rl.Vector3, faceYaw: f32, scale: f32, seed: f32) Slime {
         return spawnGen(home, faceYaw, scale, seed, 0, gen0Vit());
@@ -299,7 +303,8 @@ pub const Slime = struct {
         return foe.markOn(self.xf[BODY], v3(0, TOP_F * H, 0));
     }
     pub fn hurtRadius(self: *const Slime) f32 {
-        return HURT_R * self.scale;
+        const radius = if (self.budding) (SPLIT_SET + HURT_R) * GEN_SIZE_K else HURT_R;
+        return radius * self.scale;
     }
     pub fn bodyR(self: *const Slime) f32 {
         return BODY_R * self.scale;
@@ -530,7 +535,6 @@ pub const Slime = struct {
 
     pub fn tryHit(self: *Slime, blade: foe.Blade) void {
         if (self.dying()) return;
-        if (blade.active and !self.hullTouches(blade.a, blade.b, blade.r) and !self.hullTouches(blade.a0, blade.b0, blade.r)) return;
         const poiseWas = self.vit.poise;
         const s = foe.reached(self, blade) orelse return;
         const heavy = foe.wounded(self, s, blade, .{ .light = 0.8, .heavy = 1.3 });
@@ -552,8 +556,14 @@ pub const Slime = struct {
         if (self.splits() and self.vit.hpFrac() <= SPLIT_AT) self.enterSplit();
     }
 
-    fn hullTouches(self: *const Slime, a: rl.Vector3, b: rl.Vector3, r: f32) bool {
-        return foe.hullsTouch(&self.xf, &HULLS, a, b, r);
+    pub fn hullTouches(self: *const Slime, a: rl.Vector3, b: rl.Vector3, r: f32) bool {
+        if (foe.hullTouches(self.skin, HULL_CENTER, HULL_RADII, a, b, r)) return true;
+        if (self.budding) {
+            for (self.buds) |bud| {
+                if (foe.hullTouches(bud, HULL_CENTER, HULL_RADII, a, b, r)) return true;
+            }
+        }
+        return false;
     }
 
     fn ooze(self: *Slime, at: rl.Vector3, dir: rl.Vector3, n: i32) void {
@@ -594,12 +604,35 @@ pub const Slime = struct {
         );
         self.xf[BODY] = root;
         const drift = 0.035 * H * mathx.sinf(self.elapsed * 0.9 + self.seed * 7.0);
-        const pull = PINCH_PULL * pinch * H;
         const beat = mathx.sinf(self.elapsed * 3.4 + self.seed * 8.1);
         const float = mathx.sinf(self.elapsed * 1.89 + self.seed * 5.6);
-        const height = 1.0 + 0.10 * beat - 0.16 * stun;
+        const height = 1.0 + 0.10 * beat - 0.16 * stun - 0.19 * self.ext;
         const spread = 1.0 / @sqrt(height);
-        self.xf[NUC] = mul3(scaleM(spread, height, spread), tr(REST[NUC].x + drift + pull, REST[NUC].y + 0.021 * H * float, REST[NUC].z + drift * 0.6), root);
+        const nucleus = mul(scaleM(spread, height, spread), tr(REST[NUC].x + drift, REST[NUC].y + 0.021 * H * float, REST[NUC].z + drift * 0.6 - 0.074 * H * self.ext));
+        self.skin = root;
+        const low = foe.markOn(root, SAG_CENTER).y - foe.hullHalfY(root, SAG_RADII);
+        self.skin.m13 += @max(0, self.pos.y - low);
+        self.xf[NUC] = mul(nucleus, self.skin);
+        self.budding = pinch > 0.001;
+        if (self.budding) {
+            const k = mathx.smoothstep(0, 0.93, pinch);
+            const neck = mathx.smoothstep(0.38, 1, k);
+            self.skin = mul(scaleM(1 - 0.76 * neck, 1 - 0.59 * neck, 1 - 0.58 * neck), self.skin);
+            const frame = mul3(scaleM(fs, fs, fs), ry(mathx.degrees(self.facing)), tr(self.pos.x, self.pos.y, self.pos.z));
+            const pull = k * SPLIT_SET * GEN_SIZE_K;
+            for ([_]f32{ 1, -1 }, 0..) |side, i| {
+                const growth = mathx.smoothstep(0, 0.54 + 0.03 * side, k);
+                const r = GEN_SIZE_K * lerpF(0.34, 1, growth);
+                self.buds[i] = mul3(scaleM(r, r, r), tr(side * pull, 0.08 * H * (1 - k), 0), frame);
+            }
+            const x = lerpF((REST[NUC].x + drift) * sx, REST[NUC].x * GEN_SIZE_K, k);
+            const y = lerpF((REST[NUC].y + 0.021 * H * float) * sy, REST[NUC].y * GEN_SIZE_K, k) - 0.14 * H * k * (1 - k);
+            const z = lerpF((REST[NUC].z + drift * 0.6) * sz, REST[NUC].z * GEN_SIZE_K, k);
+            const size = scaleM(lerpF(spread * sx, GEN_SIZE_K, k), lerpF(height * sy, GEN_SIZE_K, k), lerpF(spread * sz, GEN_SIZE_K, k));
+            self.xf[NUC] = mul3(size, tr(x + pull, y, z), frame);
+            const twin = lerpF(0.1, 1, mathx.smoothstep(0, 0.61, k));
+            self.twin = mul3(mul(scaleM(twin, twin, twin), size), tr(x - pull, y, z), frame);
+        }
         // Off the bill's frame: `root` carries the lash lean.
         const base = foe.markOn(root, REST[PROT]);
         self.xf[PROT] = mul3(scaleM(fs, fs, fs * mathx.maxF(1e-3, self.ext)), ry(mathx.degrees(self.facing)), tr(base.x, base.y, base.z));
@@ -613,6 +646,9 @@ pub const Slime = struct {
         foe.drawParticles(&self.parts);
     }
 };
+
+const SAG_CENTER = v3(0, 0.13 * H, 0);
+const SAG_RADII = v3(0.396 * H, 0.13 * H, 0.388 * H);
 
 fn buildBones() [N]rl.Mesh {
     var out: [N]rl.Mesh = undefined;
@@ -636,7 +672,7 @@ fn buildBones() [N]rl.Mesh {
         body.addBlob(mathx.addV(point, mathx.scaleV(normal, r * 0.30)), v3(r * 0.23, r * 0.19, r * 0.21), 4, 7, rgba(92, 172, 112, 208));
     }
     // The widest point is LOW but INSIDE the silhouette: proud of it at 1.06 R the ring reads as a plate, not a sag.
-    art.mottled(&body, v3(0, 0.13 * H, 0), v3(R * 0.99, 0.13 * H, R * 0.97), 12, 30, JELLY_DK, JELLY, 5);
+    art.mottled(&body, SAG_CENTER, SAG_RADII, 12, 30, JELLY_DK, JELLY, 5);
     body.addBlob(v3(0.21 * H, 0.28 * H, -0.13 * H), v3(0.21 * H, 0.18 * H, 0.20 * H), 8, 7, JELLY_LT);
     body.addBlob(v3(-0.19 * H, 0.21 * H, 0.15 * H), v3(0.17 * H, 0.14 * H, 0.16 * H), 8, 7, JELLY_LT);
     body.addBlob(v3(-0.05 * H, 0.44 * H, -0.19 * H), v3(0.15 * H, 0.13 * H, 0.14 * H), 8, 7, JELLY_DK);
@@ -645,7 +681,14 @@ fn buildBones() [N]rl.Mesh {
 
     var nuc = Builder.figure();
     nuc.setMat(.skin);
-    nuc.addBlob(mathx.zero3, v3(0.13 * H, 0.12 * H, 0.13 * H), 11, 17, NUCLEUS);
+    art.mottled(&nuc, mathx.zero3, v3(0.13 * H, 0.12 * H, 0.13 * H), 16, 24, rgba(17, 73, 33, 226), NUCLEUS, 8);
+    for (0..7) |_| {
+        const a = rng.angle();
+        const d = rng.range(0.044, 0.114);
+        const r = rng.range(0.012, 0.027) * H;
+        const p = v3(@cos(a) * d, 0.12 * @sqrt(H * H - d * d / (0.13 * 0.13)), @sin(a) * d);
+        nuc.addBlob(p, v3(r, r * 0.76, r), 6, 9, rgba(62, 138, 52, 212));
+    }
     out[NUC] = nuc.toMesh();
 
     // Along +Z at FULL length so one Z scale is the whole telescope, and the axis STAYS STRAIGHT because the bill is a
@@ -653,17 +696,40 @@ fn buildBones() [N]rl.Mesh {
     var prot = Builder.figure();
     prot.setMat(.skin);
     const L = PROT_LEN;
-    const seg = [_]struct { z: f32, r: f32 }{
-        .{ .z = 0.00, .r = 0.235 },
-        .{ .z = 0.16, .r = 0.128 },
-        .{ .z = 0.42, .r = 0.092 },
-        .{ .z = 0.68, .r = 0.088 },
-        .{ .z = 0.86, .r = 0.125 },
-    };
-    for (seg[0 .. seg.len - 1], seg[1..]) |a, b| {
-        prot.addCapsule(v3(0, 0, a.z * L), v3(0, 0, b.z * L), a.r, b.r, 8, JELLY);
+    const sides = 24;
+    const rows = 18;
+    var points: [sides]rl.Vector3 = undefined;
+    var normals: [sides]rl.Vector3 = undefined;
+    for (0..rows + 1) |i| {
+        const u = @as(f32, @floatFromInt(i)) / rows;
+        const v = 1 - u;
+        const radius = 0.089 + 0.20 * v * v * v * v + 0.043 * u * u * u * u;
+        const slope = (0.172 * u * u * u - 0.8 * v * v * v) / (0.87 * L);
+        var ring: [sides]rl.Vector3 = undefined;
+        var ns: [sides]rl.Vector3 = undefined;
+        for (0..sides) |j| {
+            const a = std.math.tau * @as(f32, @floatFromInt(j)) / sides;
+            const ripple = 3 * a + 4 * u;
+            const r = radius + 0.005 * @sin(ripple);
+            const turn = 0.015 * @cos(ripple) / r;
+            ring[j] = v3(r * @cos(a), r * @sin(a), 0.87 * u * L);
+            ns[j] = mathx.normV(v3(@cos(a) + turn * @sin(a), @sin(a) - turn * @cos(a), -slope - 0.020 * @cos(ripple) / (0.87 * L)));
+        }
+        if (i > 0) {
+            for (0..sides) |j| {
+                const k = (j + 1) % sides;
+                prot.quadSmooth(points[j], points[k], ring[k], ring[j], normals[j], normals[k], ns[k], ns[j], rgba(8, 47, 27, 243));
+            }
+        }
+        points = ring;
+        normals = ns;
     }
-    prot.addBlob(v3(0, 0, 0.93 * L), v3(0.175, 0.150, 0.190), 8, 6, JELLY_LT);
+    art.mottled(&prot, v3(0, 0, 0.92 * L), v3(0.175, 0.150, 0.225), 12, 18, JELLY_LT, rgba(16, 71, 41, 240), 7);
+    for (0..7) |i| {
+        const angle = @as(f32, @floatFromInt(i)) * std.math.tau / 7 + rng.signed() * 0.21;
+        const r = rng.range(0.023, 0.046);
+        prot.addBlob(v3(@cos(angle) * 0.127, @sin(angle) * 0.111, 0.973 * L), v3(r, r, r * 1.5), 7, 10, JELLY_WET);
+    }
     out[PROT] = prot.toMesh();
     return out;
 }
@@ -887,6 +953,48 @@ test "THE BENCH REACHES EVERY GENERATION — the whole bar comes off the body it
     try std.testing.expectApproxEqAbs(parent.vit.breakShare, kid.breakShare, 1e-6);
     try std.testing.expect(kid.poiseMax > POISE_MAX * GEN_HP_K);
     std.debug.print("\n  slime: a x3 poise on the bench reaches gen 1 at {d:.1}, where the table alone gives {d:.1}\n", .{ kid.poiseMax, POISE_MAX * GEN_HP_K });
+}
+
+test "slime buds meet the two child spawn points at the end of the split" {
+    for ([_]f32{ 0.5, 1, 1.7 }) |scale| {
+        var s = Slime.spawn(v3(1, 2, 3), 0.76, scale, 0.2);
+        s.debugSplit();
+        const dt = 1.0 / 120.0;
+        for (0..74) |_| {
+            _ = s.update(dt, mathx.zero3, 400, .{});
+            if (!s.budding) continue;
+            for (s.buds, [_]rl.Matrix{ s.xf[NUC], s.twin }) |bud, core| {
+                const p = foe.markOn(core, v3(0, -0.04 * H, 0));
+                try std.testing.expect(foe.hullTouches(s.skin, HULL_CENTER, HULL_RADII, p, p, 0) or
+                    foe.hullTouches(bud, HULL_CENTER, HULL_RADII, p, p, 0));
+            }
+        }
+        try std.testing.expect(s.budding);
+        const across = mathx.perpXZNeg(s.fdir());
+        for (s.buds, [_]f32{ -1, 1 }) |bud, side| {
+            const at = mathx.addV(s.pos, mathx.scaleV(across, side * SPLIT_SET * s.scale * GEN_SIZE_K));
+            try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(bud, mathx.zero3), at)) < 0.01 * scale);
+            try std.testing.expectApproxEqAbs(s.scale * GEN_SIZE_K, bud.m5, 0.01 * scale);
+        }
+        try std.testing.expect(mathx.lenV(mathx.subV(s.lockPoint(), foe.markOn(s.twin, mathx.zero3))) > 0.51 * scale);
+    }
+}
+
+test "a splitting slime can be hit on either bud but not through the gap above the neck" {
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |scale| {
+        var s = Slime.spawn(v3(1, 2, 3), 0.76, scale, 0.2);
+        s.debugSplit();
+        for (0..74) |_| _ = s.update(1.0 / 120.0, mathx.zero3, 400, .{});
+        try std.testing.expect(s.budding);
+        const gap = mathx.addV(s.pos, v3(0, 0.48 * scale, 0));
+        s.tryHit(.{ .active = true, .pierce = true, .a = gap, .b = gap, .a0 = gap, .b0 = gap, .hit = .{ .dmg = 1 } });
+        try std.testing.expectEqual(@as(u32, 0), s.hits);
+        for (s.buds, [_]f32{ 1, -1 }) |bud, side| {
+            const rim = foe.markOn(bud, v3(side * 0.95 * HULL_RADII.x, HULL_CENTER.y, 0));
+            s.tryHit(.{ .active = true, .pierce = true, .a = rim, .b = rim, .a0 = rim, .b0 = rim, .hit = .{ .dmg = 1 } });
+        }
+        try std.testing.expectEqual(@as(u32, 2), s.hits);
+    }
 }
 
 test "THE SPLIT IS A PUNISH WINDOW — the body neither travels nor strikes while it is coming apart" {

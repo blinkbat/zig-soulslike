@@ -154,7 +154,7 @@ comptime {
     std.debug.assert(RAISE_BLOOM <= foe.hitParts(CHIP_HEAVY) + foe.hitParts(CHIP_DEATH) and FROST_BLOOM < NPART);
 }
 
-const HEM_DRAG = 15.0;
+const HEM_DRAG = 6.0;
 const HEM_EASE = 6.5;
 const HEM_SETTLE = 3.4;
 const HEM_SWAY = 2.2;
@@ -412,7 +412,7 @@ pub const Model = struct {
         bone[WRL] = handMesh();
         bone[SHR] = sleeveMesh();
         bone[ELR] = forearmMesh();
-        bone[WRR] = handMesh();
+        bone[WRR] = art.staffPalm(H, GRIP, BONE_DK);
         bone[STAFF] = staffMesh();
         return .{ .bone = bone, .hem = hemMesh(), .mat = mat };
     }
@@ -532,7 +532,7 @@ pub const Necro = struct {
         }
         return radius;
     }
-    fn hullTouches(self: *const Necro, a: rl.Vector3, b: rl.Vector3, radius: f32) bool {
+    pub fn hullTouches(self: *const Necro, a: rl.Vector3, b: rl.Vector3, radius: f32) bool {
         return foe.hullsTouch(&self.xf, &HULLS, a, b, radius);
     }
     pub fn bodyR(self: *const Necro) f32 {
@@ -845,7 +845,6 @@ pub const Necro = struct {
 
     pub fn tryHit(self: *Necro, blade: foe.Blade) void {
         if (self.state == .dead) return;
-        if (blade.active and !self.hullTouches(blade.a, blade.b, blade.r) and !self.hullTouches(blade.a0, blade.b0, blade.r)) return;
         const s = foe.reached(self, blade) orelse return;
         const heavyBlow = foe.wounded(self, s, blade, .{ .light = 1.5, .heavy = 2.3 });
         self.chips(s.contact, s.dir, if (heavyBlow) CHIP_HEAVY else CHIP_LIGHT, if (heavyBlow) 3.2 else 2.2);
@@ -884,7 +883,7 @@ pub const Necro = struct {
 
     fn tickHem(self: *Necro, dt: f32, speed: f32) void {
         // THE SAME SPRING, not a hand-rolled Euler step: `1 - HEM_EASE * dt` went negative past 154 ms a frame and the cloth flipped. Cloth is the LAST thing to move, so its stiffness sits far under the body's.
-        const want = HEM_DRAG * mathx.clampF(speed / (heromod.WALK_SPEED_BANK * SPEED), 0, 1);
+        const want = HEM_DRAG * mathx.clampF(speed / (heromod.WALK_SPEED_BANK * SPEED), 0, 1) * self.fwdB;
         self.hemLean = self.hemSpring.stepAt(want, HEM_RATE, dt);
     }
 
@@ -892,8 +891,13 @@ pub const Necro = struct {
         return self.hemMat;
     }
 
-    fn chainHem(self: *Necro) void {
-        self.hemMat = foe.hemXform(self.xf[ROOT], self.hemLean, self.phase, self.moving, HEM_SWAY);
+    fn chainHem(self: *Necro, floor: f32) void {
+        const drape = foe.hemXform(self.xf[ROOT], self.hemLean, self.phase, self.moving, HEM_SWAY);
+        const swell = mathx.smoothstep(40, 140, -self.posed[C_CSH]);
+        const spread = 0.24 * swell + 0.35 * self.moving * @abs(self.latB);
+        const depth = 0.14 * swell + 0.44 * self.moving * @abs(self.fwdB);
+        const cloth = mul(scaleM(1 + spread, 1, 1 + depth), drape);
+        self.hemMat = foe.floorDrape(cloth, floor, (-HEM_BOTTOM - HEM_FRAY) * H, 0.185 * H);
     }
 
     pub fn pose(self: *Necro) void {
@@ -930,15 +934,16 @@ pub const Necro = struct {
         }, facingDeg, self.pos);
 
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
+            heromod.foeLegPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         }
         self.poseUpper(&wx, dk, prot);
-        if (dead) heromod.deadLegs(&wx, self.rest, dk);
+        wx[STAFF] = foe.restOnFloor(wx[STAFF], GRIP, STAFF_FOOT, self.pos.y + sink + 0.014 * H * fs);
+        if (dead) heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink + self.hop, self.facing, dk);
                 // The spring gives the tuck its LAG, the hop gives it the ground truth. Spring alone, the knees were still folded a frame after touchdown and drove the soles 4 cm under.
         const fly = self.tuck * mathx.clampF(self.hop / TUCK_LAND_BAND, 0, 1);
         if (fly > 0.001) tuckLegs(&wx, fly, self.pos.y);
         self.xf = wx;
-        self.chainHem();
+        self.chainHem(self.pos.y + sink);
     }
 
     fn poseUpper(self: *Necro, wx: *[N]rl.Matrix, dk: f32, prot: f32) void {
@@ -967,7 +972,7 @@ pub const Necro = struct {
         ));
         setLocal(wx, NECK, rest, rx(headPitch * 0.35 + 10.0 * dk));
         setLocal(wx, SKULL, rest, mul3(
-            rx(headPitch * 0.65 + 18.0 * dk),
+            rx(headPitch * 0.65 + 18.0 * dk - 2.8 * (1 - dk) * art.glance(self.elapsed * 0.57 - 0.23, self.seed)),
             ry(self.posed[C_HYAW] - 0.5 * prot),
             rz(wonk - 1.2 * swyLag - 0.8 * nod + 5.5 * (1 - dk) * art.glance(self.elapsed * 0.57, self.seed)),
         ));
@@ -1427,7 +1432,7 @@ fn staffMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(6607);
     const p = STAFF_PATH;
-
+    art.curledFingers(&b, H, GRIP, BONE, BONE_LT);
     b.setMat(.bark);
         // ONE WOOD: two tones alternated segment by segment banded the shaft like a barber's pole.
     var i: usize = 0;
@@ -1517,22 +1522,34 @@ fn pelvisMesh() rl.Mesh {
 
 /// ONE SURFACE from the waist to the drag, bottom row first. `-0.560` is BELOW the sole plane on purpose: that is the drag, and a hem stopping at the ankle is a dress. The lower rows also trail BACK, which is what the dragging is.
 const HEM_RINGS = [_][5]f32{
-    .{ 0.006, -0.560, -0.028, 0.126, 0.120 },
-    .{ 0.005, -0.470, -0.022, 0.118, 0.112 },
-    .{ 0.004, -0.360, -0.016, 0.105, 0.099 },
-    .{ 0.003, -0.250, -0.011, 0.091, 0.086 },
-    .{ 0.002, -0.150, -0.006, 0.079, 0.075 },
+    .{ 0.006, -0.560, -0.015, 0.149, 0.160 },
+    .{ 0.005, -0.470, -0.010, 0.127, 0.145 },
+    .{ 0.004, -0.360, 0.000, 0.112, 0.133 },
+    .{ 0.003, -0.250, 0.010, 0.097, 0.125 },
+    .{ 0.002, -0.150, 0.008, 0.082, 0.098 },
     .{ 0.001, -0.060, -0.002, 0.068, 0.065 },
     .{ 0, 0.006, 0, 0.058, 0.055 },
     .{ 0, 0.048, 0, 0.050, 0.048 },
 };
 
+const HEM_FRAY = -0.026;
+
 fn hemMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(7717);
     b.setMat(.cloth);
-    propart.clothInto(&b, &HEM_RINGS, 0x7717, HEM, ROBE, .{ .sides = 26, .fold = 0.032, .ragged = true, .hemLo = -0.026, .hemHi = 0.014, .scale = H, .mix = 0.35 });
+    propart.clothInto(&b, &HEM_RINGS, 0x7717, HEM, ROBE, .{ .sides = 26, .fold = 0.032, .ragged = true, .hemLo = HEM_FRAY, .hemHi = 0.014, .scale = H, .mix = 0.35 });
     b.setMat(.marble);
+    for ([_]f32{ -1, 1 }) |side| {
+        var prior: rl.Vector3 = undefined;
+        for (HEM_RINGS[1..7], 0..) |ring, j| {
+            const a = side * (0.74 - 0.09 * @as(f32, @floatFromInt(j))) + 0.045;
+            const p = mathx.scaleV(v3(ring[0] + @sin(a) * ring[3], ring[1], ring[2] + @cos(a) * ring[4]), H);
+            if (j > 0) b.addCapsule(prior, p, 0.003 * H, 0.004 * H, 6, RIME_ALB);
+            if (j == 1 or j == 4) b.addBlob(p, v3(0.009 * H, 0.021 * H, 0.008 * H), 4, 6, RIME_ALB_HI);
+            prior = p;
+        }
+    }
     var i: i32 = 0;
     while (i < 7) : (i += 1) {
         const a = rng.angle();
@@ -1607,12 +1624,14 @@ fn helmMesh() rl.Mesh {
     }
     for ([_]f32{ -1.0, 1.0 }) |s| {
         b.addBlob(
-            v3(s * 0.020 * H, -0.002 * H, 0.038 * H),
+            v3(s * 0.021 * H, -0.002 * H, 0.046 * H),
             v3(0.012 * H, 0.010 * H, 0.008 * H),
             4,
             10,
             rgba(7, 8, 10, 255),
         );
+        b.addBlob(v3(s * 0.021 * H, -0.003 * H, 0.053 * H), v3(0.004 * H, 0.006 * H, 0.003 * H), 5, 8, RIME_ALB_LT);
+        art.plume(&b, v3(s * 0.036 * H, 0.028 * H, -0.017 * H), v3(s * 0.079 * H, 0.063 * H, -0.041 * H), v3(s * 0.058 * H, (0.127 + s * 0.012) * H, -0.055 * H), v3(s * 0.012 * H, 0, 0.015 * H), BONE_DK, RIME_ALB_LT);
     }
     return b.toMesh();
 }
@@ -1763,6 +1782,31 @@ pub const Rite = struct {
     }
 };
 
+
+test "the necromancer flares his robe when raising and its frayed edge respects the sinking floor" {
+    for ([_]f32{ 0.5, 1, 2 }) |scale| {
+        var k = Necro.spawn(v3(0, 1.4, 0), 0.3, scale, 0.2);
+        const side = v3(0.14 * H, 0, 0);
+        const width = mathx.lenV(mathx.subV(foe.markOn(k.hemMat, side), foe.markOn(k.hemMat, mathx.zero3)));
+        k.posed = RAISE_HELD.chan();
+        k.pose();
+        try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(k.hemMat, side), foe.markOn(k.hemMat, mathx.zero3))) > width * 1.2);
+        k.state = .dead;
+        k.hemLean = HEM_DRAG;
+        for (0..33) |i| {
+            k.t = @as(f32, @floatFromInt(i)) / 32 * DEATH_DUR;
+            k.fade = mathx.smoothstep(0.7 * DEATH_DUR, DEATH_DUR, k.t);
+            k.pose();
+            const floor = k.pos.y + foe.rigSink(foe.SINK_HUMANOID, k.scale, k.fade);
+            for (0..26) |j| {
+                const a = @as(f32, @floatFromInt(j)) * std.math.tau / 26;
+                const row = HEM_RINGS[0];
+                const p = v3(row[0] + row[3] * 1.032 * @cos(a), row[1] + HEM_FRAY, row[2] + row[4] * 1.032 * @sin(a));
+                try std.testing.expect(foe.markOn(k.hemMat, mathx.scaleV(p, H)).y >= floor - 0.0001);
+            }
+        }
+    }
+}
 
 test "TALL AND SKINNY is two dials, and the RATIO is what either of them alone cannot say" {
     const scaffold = heromod.restHumanoid(heromod.HIP_HALF, heromod.SHOULDER_HALF, H);

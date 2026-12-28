@@ -57,16 +57,17 @@ const SHR = heromod.SHR;
 const ELR = heromod.ELR;
 const WRR = heromod.WRR;
 const CLUB = heromod.HELD;
-// His own six, past the hero's last.
 const JAW = heromod.N + 0;
 const TOEL = heromod.N + 1;
 const TOER = heromod.N + 2;
 const HUMP = heromod.N + 3;
 const CLAVL = heromod.N + 4;
 const CLAVR = heromod.N + 5;
-const N = CLAVR + 1;
+const LID = CLAVR + 1;
+const N = LID + 1;
+const EYE_CENTER = v3(0, 0.032 * H, 0.121 * H);
 
-const parent = [N]i32{ -1, ROOT, SPINE, HUMP, NECK, ROOT, HIPL, KNEEL, ROOT, HIPR, KNEER, CLAVL, SHL, ELL, CLAVR, SHR, ELR, WRR, SKULL, ANKL, ANKR, CHEST, CHEST, CHEST };
+const parent = [N]i32{ -1, ROOT, SPINE, HUMP, NECK, ROOT, HIPL, KNEEL, ROOT, HIPR, KNEER, CLAVL, SHL, ELL, CLAVR, SHR, ELR, WRR, SKULL, ANKL, ANKR, CHEST, CHEST, CHEST, SKULL };
 
 // Where this giant carries his weight, MEASURED off `footMesh`: the fat pad under each ankle, which `hero.legChain` levels every frame so the sole cannot rake through the ground.
 const solePatches = [_]heromod.SolePatch{
@@ -110,6 +111,7 @@ fn restPositions() [N]rl.Vector3 {
     r[HUMP] = v3(0, 0.792, -0.020);
     r[CLAVL] = v3(0.075, 0.803, 0);
     r[CLAVR] = v3(-0.075, 0.812, 0);
+    r[LID] = mathx.addV(r[SKULL], mathx.scaleV(EYE_CENTER, 1 / H));
     for (&r) |*p| p.* = v3(p.x * H, p.y * H, p.z * H);
     return r;
 }
@@ -1251,7 +1253,9 @@ pub const Ogre = struct {
             .lift = sink,
         }, facingDeg, self.pos);
 
-        if (!dead) {
+        if (dead) {
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink, self.facing, dk1);
+        } else {
             if (self.moving > 0.25) {
                 heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, 0, solePatches);
             } else {
@@ -1263,8 +1267,13 @@ pub const Ogre = struct {
                 }
             }
         }
-        self.poseUpper(&wx, dk1, dk2, lstun, hstun, dead, lumber, prot, waist);
-        const curl = mathx.maxF(dk1, 0.6 * hstun);
+        self.poseUpper(&wx, dk1, dk2, lstun, hstun, lumber, prot, waist);
+        if (dead) {
+            const lift = @max(0, self.pos.y + sink - skullBottom(wx[SKULL]));
+            wx[NECK].m13 += lift * 0.5;
+            for ([_]usize{ SKULL, JAW, LID }) |i| wx[i].m13 += lift;
+        }
+        const curl = lerpF(0.6 * hstun, -0.5, dk1);
         self.toePose(&wx, self.phase, m, curl, TOEL);
         self.toePose(&wx, self.phase + 0.5, m, curl, TOER);
         self.xf = wx;
@@ -1276,10 +1285,18 @@ pub const Ogre = struct {
     fn toePose(self: *const Ogre, wx: *[N]rl.Matrix, ph: f32, m: f32, curl: f32, toe: usize) void {
         const p = ph - @floor(ph);
         const roll = (TOE_PUSH * stridePulse(p, 0.28, 0.62) - TOE_LIFT * stridePulse(p, 0.62, 1.0)) * m;
-        setLocal(wx, toe, self.rest, rx(roll + TOE_GRIP * self.legBrace + TOE_CURL * curl + 2.0 * self.jolt * m));
+        const angle = roll + TOE_GRIP * self.legBrace + TOE_CURL * curl + 2.0 * self.jolt * m;
+        const ankle = wx[@intCast(parent[toe])];
+        const pivot = foe.markOn(ankle, mathx.subV(self.rest[toe], self.rest[@intCast(parent[toe])]));
+        const floor = self.pos.y + foe.rigSink(0.95, self.scale, self.fade);
+        const fs = foe.rigScale(self.scale, self.fade);
+        const drop = pivot.y - floor - H * (0.026 * fs + 0.048 * @abs(ankle.m1));
+        const room = mathx.clampF(drop / (0.082 * H * fs), -1, 1);
+        const limit = mathx.degrees(std.math.atan2(ankle.m9, ankle.m5) + std.math.asin(room));
+        setLocal(wx, toe, self.rest, rx(@min(angle, limit)));
     }
 
-    fn poseUpper(self: *Ogre, wx: *[N]rl.Matrix, dk1: f32, dk2: f32, lstun: f32, hstun: f32, dead: bool, lumber: f32, prot: f32, waist: f32) void {
+    fn poseUpper(self: *Ogre, wx: *[N]rl.Matrix, dk1: f32, dk2: f32, lstun: f32, hstun: f32, lumber: f32, prot: f32, waist: f32) void {
         const rest = self.rest;
         const m = self.moving * (1.0 - dk1);
         const armPh = std.math.tau * self.phase;
@@ -1288,7 +1305,7 @@ pub const Ogre = struct {
         const spineFlex = 6.0 + 26.0 * dk1 + 12.0 * hstun - 14.0 * lstun;
         setLocal(wx, SPINE, rest, mul3(rx(spineFlex * 0.40 + waist * 0.46 + nod * 0.45), ry(self.twist * 0.4 - 0.45 * prot), rz(-0.30 * lumber)));
         setLocal(wx, CHEST, rest, mul3(rx(spineFlex * 0.32 + waist * 0.34 + nod * 0.55), ry(self.twist * 0.6 - 0.75 * prot), rz(-0.45 * lumber + 9.0 * hstun)));
-        const humpBreathe = mathx.sinf(self.elapsed * BREATHE_RATE + self.seed * 6.28) * (1.0 - m);
+        const humpBreathe = mathx.sinf(self.elapsed * BREATHE_RATE + self.seed * 6.28) * (1.0 - m) * (1 - dk1);
         setLocal(wx, HUMP, rest, mul3(
             rx(spineFlex * 0.26 + waist * 0.20 + nod * 0.30 + 7.0 * hstun - 9.0 * lstun + 5.0 * dk2 + 1.3 * humpBreathe),
             ry(self.twist * 0.2 - 0.25 * prot),
@@ -1299,21 +1316,15 @@ pub const Ogre = struct {
         setLocal(wx, SKULL, rest, mul3(
             rx(self.headPitch * 0.6 + self.headLook * 0.7 + 14.0 * dk2 + 16.0 * hstun - 26.0 * lstun - 0.45 * nod - level * 0.55),
             ry(0.70 * self.headYaw + 0.65 * prot), // the crane is SHARED with the neck above (0.30 there)
-            rz(-lumber * 0.35 + 18.0 * dk2),
+            rz(-lumber * 0.35 + 18.0 * dk2 - 4.0 * self.jolt * m),
         ));
-        const jaw = self.jawOpen + JAW_FLINCH * lstun + 16.0 * hstun + JAW_DEATH * mathx.maxF(dk1, dk2) +
+        const blink = mathx.smoothstep(0.989, 0.999, mathx.sinf(self.elapsed * 1.39 + self.seed * 13));
+        const shut = @min(1, @max(blink, dk1, lstun, hstun));
+        setLocal(wx, LID, rest, rx(lerpF(-37 + 12 * self.legBrace, 79, shut)));
+        const jaw = self.jawOpen + 3.7 * (1 - m) * (1 - dk1) * mathx.maxF(0, mathx.sinf(self.elapsed * BREATHE_RATE + self.seed * 6.28 - 0.72)) + JAW_FLINCH * lstun + 16.0 * hstun + JAW_DEATH * mathx.maxF(dk1, dk2) +
             JAW_JOSTLE * (0.8 * self.jolt * m + 0.6 * self.judder * mathx.sinf(self.elapsed * 31.0));
         setLocal(wx, JAW, rest, mul(rx(mathx.maxF(0, jaw)), rz(3.5 * art.glance(self.elapsed * 0.62, self.seed) * (1 - mathx.maxF(dk1, dk2)))));
 
-        const buckle = mathx.maxF(dk1, 0.7 * hstun);
-        if (dead) {
-            setLocal(wx, HIPL, rest, mul(rx(-58.0 * buckle), rz(-4.0)));
-            setLocal(wx, KNEEL, rest, rx(6.0 + 104.0 * buckle));
-            setLocal(wx, ANKL, rest, ry(6.0));
-            setLocal(wx, HIPR, rest, mul(rx(-44.0 * buckle), rz(4.0)));
-            setLocal(wx, KNEER, rest, rx(6.0 + 88.0 * buckle));
-            setLocal(wx, ANKR, rest, ry(-6.0));
-        }
 
         const freeSwing = OFF_ARM_SWING * mathx.cosf(armPh) * m;
         const clubSwing = CLUB_ARM_SWING * mathx.cosf(armPh - CLUB_LAG) * m;
@@ -1471,6 +1482,7 @@ fn buildMeshes() [N]rl.Mesh {
     mesh[CHEST] = torsoMesh();
     mesh[NECK] = neckMesh();
     mesh[SKULL] = headMesh();
+    mesh[LID] = lidMesh();
     mesh[HIPL] = thighMesh();
     mesh[KNEEL] = shinMesh();
     mesh[ANKL] = footMesh(1.0);
@@ -1533,7 +1545,7 @@ fn lumbarMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, 0.008 * H, 0), v3(0, 0.120 * H, -0.004 * H), 0.150 * H, 0.186 * H, 16, HIDE);
-    b.addBlob(v3(0, 0.040 * H, 0.072 * H), v3(0.158 * H, 0.088 * H, 0.112 * H), 9, 15, BELLY);
+    art.mottled(&b, v3(0, 0.057 * H, 0.058 * H), v3(0.187 * H, 0.129 * H, 0.146 * H), 15, 24, HIDE, BELLY, 6);
     b.addBlob(v3(0, -0.008 * H, 0.058 * H), v3(0.144 * H, 0.036 * H, 0.094 * H), 6, 13, HIDE_DK);
     b.addBlob(v3(0, 0.046 * H, 0.152 * H), v3(0.032 * H, 0.020 * H, 0.018 * H), 5, 9, HIDE_DK);
     b.addBlob(v3(0.088 * H, 0.020 * H, -0.062 * H), v3(0.062 * H, 0.058 * H, 0.056 * H), 6, 11, HIDE);
@@ -1604,18 +1616,46 @@ fn neckMesh() rl.Mesh {
 const CRANIUM_Y = 0.058 * H;
 const CRANIUM_HALF_H = 0.092 * H;
 const CRANIUM_TOP = CRANIUM_Y + CRANIUM_HALF_H;
+const CRANIUM_CENTER = v3(0, CRANIUM_Y, -0.002 * H);
+const CRANIUM_RADII = v3(0.130 * H, CRANIUM_HALF_H, 0.116 * H);
+
+fn skullBottom(xf: rl.Matrix) f32 {
+    return foe.markOn(xf, CRANIUM_CENTER).y - foe.hullHalfY(xf, CRANIUM_RADII);
+}
+
+fn lidMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.skin);
+    var last: [17]rl.Vector3 = undefined;
+    for (0..11) |j| {
+        const a = mathx.radians(15 * @as(f32, @floatFromInt(j)));
+        var row: [last.len]rl.Vector3 = undefined;
+        for (&row, 0..) |*p, i| {
+            const u = mathx.radians(-86 + 10.75 * @as(f32, @floatFromInt(i)));
+            const r = 0.052 * H * mathx.cosf(u);
+            p.* = v3(0.058 * H * mathx.sinf(u), r * mathx.sinf(a), r * mathx.cosf(a));
+            if (j > 0 and i > 0) {
+                const n = mathx.normV(mathx.addV(last[i - 1], p.*));
+                b.quad(last[i - 1], last[i], p.*, row[i - 1], n, if (j == 1) HIDE_DK else HIDE);
+            }
+        }
+        last = row;
+    }
+    return b.toMesh();
+}
 
 fn headMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
-    b.addBlob(v3(0, CRANIUM_Y, -0.002 * H), v3(0.130 * H, CRANIUM_HALF_H, 0.116 * H), 10, 16, HIDE);
+    art.mottled(&b, CRANIUM_CENTER, CRANIUM_RADII, 14, 22, HIDE_DK, HIDE_LT, 9);
     b.addBlob(v3(0, 0.006 * H, 0.050 * H), v3(0.118 * H, 0.074 * H, 0.100 * H), 9, 15, HIDE);
     b.addBlob(v3(0.014 * H, 0.104 * H, 0.014 * H), v3(0.052 * H, 0.018 * H, 0.064 * H), 6, 11, SCAR);
     b.addBlob(v3(0.004 * H, 0.070 * H, 0.088 * H), v3(0.098 * H, 0.028 * H, 0.044 * H), 8, 14, HIDE);
     b.addBlob(v3(-0.062 * H, 0.060 * H, 0.090 * H), v3(0.046 * H, 0.022 * H, 0.032 * H), 6, 11, HIDE_DK);
     b.addBlob(v3(0, 0.030 * H, 0.086 * H), v3(0.084 * H, 0.058 * H, 0.030 * H), 7, 13, EYE_RIM);
     b.setMat(.plain);
-    b.addBlob(v3(0, 0.032 * H, 0.121 * H), v3(0.055 * H, 0.041 * H, 0.043 * H), 11, 18, EYE);
+    b.addBlob(EYE_CENTER, v3(0.055 * H, 0.041 * H, 0.043 * H), 11, 18, EYE);
+    b.addBlob(v3(0, 0.030 * H, 0.153 * H), v3(0.032 * H, 0.032 * H, 0.014 * H), 9, 16, rgba(125, 57, 12, 255));
     b.addBlob(v3(0, 0.028 * H, 0.158 * H), v3(0.021 * H, 0.024 * H, 0.011 * H), 7, 13, PUPIL);
     b.addBlob(v3(-0.010 * H, 0.038 * H, 0.167 * H), v3(0.006 * H, 0.006 * H, 0.004 * H), 5, 8, rgba(253, 242, 193, 30));
     b.setMat(.skin);
@@ -1624,6 +1664,10 @@ fn headMesh() rl.Mesh {
     b.addBlob(v3(0, -0.012 * H, 0.106 * H), v3(0.090 * H, 0.020 * H, 0.026 * H), 6, 12, HIDE_DK);
     b.addBlob(v3(0.005 * H, -0.028 * H, 0.120 * H), v3(0.050 * H, 0.030 * H, 0.036 * H), 7, 12, HIDE_DK);
     b.addBlob(v3(0.014 * H, -0.012 * H, 0.124 * H), v3(0.024 * H, 0.020 * H, 0.020 * H), 6, 10, HIDE_LT);
+    for ([_]f32{ -1, 1 }) |side| {
+        b.addBlob(v3((0.005 + side * 0.020) * H, -0.035 * H, 0.151 * H), v3(0.010 * H, 0.006 * H, 0.005 * H), 6, 10, MAW);
+        b.addCapsule(v3(side * 0.046 * H, 0.055 * H, 0.129 * H), v3(side * 0.082 * H, (0.065 + side * 0.009) * H, 0.104 * H), 0.014 * H, 0.020 * H, 10, HIDE_DK);
+    }
     b.addBlob(v3(0.074 * H, -0.012 * H, 0.072 * H), v3(0.032 * H, 0.038 * H, 0.040 * H), 6, 11, HIDE_DK);
     b.addBlob(v3(-0.074 * H, -0.018 * H, 0.070 * H), v3(0.032 * H, 0.042 * H, 0.040 * H), 6, 11, HIDE_DK);
     b.addBlob(v3(0, -0.050 * H, 0.070 * H), v3(0.088 * H, 0.030 * H, 0.064 * H), 7, 12, MAW);
@@ -1675,7 +1719,7 @@ fn thighMesh() rl.Mesh {
 fn shinMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
-    limb(&b, v3(0, 0, 0), v3(0, -SEG_SHANK * H, 0), 0.072 * H, 0.055 * H, HIDE);
+    limb(&b, v3(0, 0, 0), v3(0, -(SEG_SHANK - 0.032) * H, 0), 0.072 * H, 0.053 * H, HIDE);
     b.addBlob(v3(0, -0.070 * H, -0.048 * H), v3(0.062 * H, 0.070 * H, 0.038 * H), 7, 12, HIDE);
     b.addBlob(v3(0, -0.190 * H, -0.030 * H), v3(0.036 * H, 0.052 * H, 0.024 * H), 6, 11, HIDE_DK);
     return b.toMesh();
@@ -1697,7 +1741,7 @@ fn toeMesh(side: f32) rl.Mesh {
     b.setMat(.skin);
     for ([_]f32{ -1, 0, 1 }) |t| {
         const tl: f32 = if (t == 0) 0.082 else 0.066;
-        b.addCapsule(v3(t * 0.040 * H * side, 0.002 * H, 0.002 * H), v3(t * 0.048 * H * side, -0.005 * H, tl * H), 0.031 * H, 0.024 * H, 11, HIDE);
+        b.addCapsule(v3(t * 0.040 * H * side, 0.006 * H, 0.002 * H), v3(t * 0.048 * H * side, -0.002 * H, tl * H), 0.031 * H, 0.024 * H, 11, HIDE);
     }
     b.setMat(.stone);
     for ([_]f32{ -1, 0, 1 }) |t| {
@@ -1804,7 +1848,7 @@ fn clubMesh() rl.Mesh {
         }
     }
     b.addBox(v3(0.12 * H, headY + 0.055 * H, gz + 0.10 * H), v3(0.05 * H, 0.014 * H, 0.03 * H), v3(-0.004 * H, 0.05 * H, -0.01 * H), v3(0, 0, 0.006 * H), CLUB_IRON);
-    b.addBox(v3(-0.11 * H, headY - 0.04 * H, gz - 0.055 * H), v3(0.055 * H, 0.010 * H, -0.035 * H), v3(0.004 * H, 0.012 * H, 0.0), v3(0, 0, 0.005 * H), IRON_RUST);
+    b.addBox(v3(-0.097 * H, headY - 0.025 * H, gz - 0.045 * H), v3(0.048 * H, 0.010 * H, -0.035 * H), v3(0.004 * H, 0.012 * H, 0.0), v3(0, 0, 0.005 * H), IRON_RUST);
     return b.toMesh();
 }
 
@@ -2236,6 +2280,28 @@ test "A CAUGHT SLAM NEVER LANDS, and the second catch is the punish window" {
     try std.testing.expect(combat.FOE_HEAVY_STUN_DUR > combat.FOE_LIGHT_STUN_DUR);
 }
 
+test "the Cyclops blinks around the eye and the skull settles above the sinking floor" {
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |scale| {
+        var o = Ogre.spawn(v3(2, -1, 3), 0.76, scale, 0);
+        for ([_]f32{ 0, std.math.pi / 2.0 / 1.39 }, 0..) |t, i| {
+            o.elapsed = t;
+            o.pose();
+            const local = mul(o.xf[LID], rl.math.matrixInvert(o.xf[SKULL]));
+            try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(local, mathx.zero3), EYE_CENTER)) < 0.0001);
+            const rim = foe.markOn(local, v3(0, 0, 0.052 * H));
+            try std.testing.expect(if (i == 0) rim.y > EYE_CENTER.y + 0.025 * H else rim.y < EYE_CENTER.y - 0.041 * H);
+        }
+        o.debugKill();
+        for (0..81) |i| {
+            o.t = @as(f32, @floatFromInt(i)) / 64 * DEATH_DUR;
+            o.fade = mathx.smoothstep(DEATH_DUR, DEATH_DUR * 1.25, o.t);
+            o.pose();
+            const floor = o.pos.y + foe.rigSink(0.95, o.scale, o.fade);
+            try std.testing.expect(skullBottom(o.xf[SKULL]) >= floor - 0.0001);
+        }
+    }
+}
+
 test "HE FALLS, HE IS NOT LOWERED — the topple accelerates, overshoots flat, and the ground answers" {
     var o = Ogre.spawn(mathx.ground(0, 0), 0, 1.0, 0.2);
     o.debugKill();
@@ -2358,6 +2424,10 @@ test "ogre heavy stagger keeps its soles above the ground" {
         o.stagger(true);
         for (0..144) |_| {
             _ = o.update(1.0 / 60.0, v3(0, 2, 90), 200, .{});
+            for ([_]usize{ TOEL, TOER }) |toe| {
+                const at = foe.markOn(o.xf[toe], v3(0, -0.002 * H, 0.082 * H));
+                try std.testing.expect(at.y - 0.024 * H * o.scale >= o.pos.y - 0.001);
+            }
             for (solePatches) |sole| {
                 for ([_]f32{ -sole.halfW, sole.halfW }) |x| {
                     for ([_]f32{ -sole.heel, sole.toe }) |z| {

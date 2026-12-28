@@ -91,7 +91,6 @@ const TURN_RATE: f32 = 7.2;
 const GAIT_BLEND: f32 = 11.0;
 
 /// `RUN_SPEED / STRIDE` and nothing else: at 0.52 m that was 12.3 waves a second under a body travelling 6.4 m/s. At 1.10 m it is 5.8 a second.
-/// THE LOWER RIB HAD TO GROW WITH IT: a tip at radius `R` swept through ±θ covers `2·R·sin θ`, so this stride off the old 0.31 m rib asked for `sin θ = 1.21`. `RIB_KNEE_Y` puts the rib at 0.48 m and lands the solve at `sin θ = 0.77`.
 const STRIDE: f32 = 1.10;
 /// Fraction of the wave each rib is DOWN. Over 0.5 by a wide margin — with six legs and a metachronal wave most are always planted, which is what stops it hopping.
 const RIB_DUTY: f32 = 0.68;
@@ -132,8 +131,8 @@ fn ribPair(i: usize) usize {
 
 const CAGE_Z = [PAIRS]f32{ 0.58, 0.04, -0.54 };
 const RIB_ROOT_X: f32 = 0.11;
-const RIB_KNEE_X: f32 = 0.64;
-const RIB_KNEE_Y: f32 = 0.78;
+const RIB_KNEE_X: f32 = 0.83;
+const RIB_KNEE_Y: f32 = 0.91;
 const RIB_FOOT_X: f32 = 0.80;
 const PAIR_REACH = [PAIRS]f32{ 1.06, 0.90, 0.98 };
 
@@ -160,24 +159,29 @@ fn restPose() [N]rl.Vector3 {
     return r;
 }
 
-/// A tip at radius `R` swept through ±θ covers `2·R·sin θ`, so the stance half of a stride asks for `θ = asin(STRIDE·RIB_DUTY / 2R)`. Guessed instead of solved, the feet skate.
-/// SOLVED AT COMPTIME, SIX ROWS, ONCE — as two functions off the rest pose this was six `asin` calls and six materialisations of the whole 18-bone rest array per creature per frame.
-const RIB = blk: {
-    @setEvalBranchQuota(4000);
-    const rest = restPose();
-    var reach: [LEGS]f32 = undefined;
-    var swing: [LEGS]f32 = undefined;
-    for (0..LEGS) |i| {
-        const lo = rest[ribLo(i)];
-        reach[i] = mathx.maxF(mathx.lenV(mathx.subV(lo, v3(lo.x, 0, lo.z))), 0.05);
-        const s = mathx.clampF(STRIDE * RIB_DUTY / (2.0 * reach[i]), 0, 0.85);
-        swing[i] = mathx.degrees(std.math.asin(s));
-    }
-    break :blk .{ .reach = reach, .swing = swing };
+const Rib = struct {
+    upper: rl.Vector3,
+    lower: rl.Vector3,
+    foot: rl.Vector3,
+    upperLen: f32,
+    lowerLen: f32,
+    thick: f32,
 };
 
-const RIB_LIFT: f32 = 0.52;
-const RIB_FOLD: f32 = 44.0;
+const RIB = blk: {
+    @setEvalBranchQuota(5000);
+    const rest = restPose();
+    var ribs: [LEGS]Rib = undefined;
+    for (&ribs, 0..) |*rib, i| {
+        const pair = ribPair(i);
+        const thick = mathx.lerpF(0.058, 0.044, @as(f32, @floatFromInt(pair)) / (PAIRS - 1)) * W;
+        const foot = v3(RIB_FOOT_X * PAIR_REACH[pair] * ribSide(i) * W, thick * 0.44, CAGE_Z[pair] * 1.12 * W);
+        const upper = mathx.subV(rest[ribLo(i)], rest[ribUp(i)]);
+        const lower = mathx.subV(foot, rest[ribLo(i)]);
+        rib.* = .{ .upper = upper, .lower = lower, .foot = foot, .upperLen = mathx.lenV(upper), .lowerLen = mathx.lenV(lower), .thick = thick };
+    }
+    break :blk ribs;
+};
 
 const BONE = archermod.BONE;
 const BONE_DK = archermod.BONE_DK;
@@ -440,7 +444,7 @@ pub const Skitterer = struct {
             self.faceToward(hero, dt);
             self.speed = mathx.approach(self.speed, SHY_SPEED, ACCEL * dt);
             const back = foe.shyStep(self, dt, bounds, self.speed);
-            self.phase = mathx.wrap01(self.phase + back / (STRIDE * self.scale));
+            self.phase = mathx.wrap01(self.phase - back / (STRIDE * self.scale));
             self.state = if (back > 0) .move else .idle;
         } else if (gap > stop) {
             self.faceToward(self.nav.aim(self.pos, want), dt);
@@ -551,9 +555,11 @@ pub const Skitterer = struct {
 
         const drive = SLICE_THROUGH * 0.5 * (k + 1.0) - REAR_BACK;
         const bend = [4]f32{ 0.42, 0.28, 0.19, 0.11 };
-        const sway = mathx.sinf(self.phase * std.math.tau + 0.7) * 5.5 * m;
+        const stepPhase = self.phase * std.math.tau + 0.7;
         inline for (.{ SP0, SP1, SP2, SP3 }, 0..) |b, i| {
             const parent = if (i == 0) KEEL else b - 1;
+            const lag = @as(f32, @floatFromInt(i)) * 0.42;
+            const sway = mathx.sinf(stepPhase - lag) * 5.5 * m;
             heromod.setJoint(&wx, &self.rest, b, parent, mul(
                 rx(-drive * bend[i] - 12.0 * react * bend[i] / bend[0]),
                 ry(sway * bend[i] / bend[0]),
@@ -562,32 +568,29 @@ pub const Skitterer = struct {
         const cant = 9.0 * art.glance(self.elapsed * 0.87, self.seed) * (1 - m) * (1 - fall) * (1 - @abs(k));
         heromod.setJoint(&wx, &self.rest, BLADE, SP3, mul(rx(-drive * 0.10), rz(cant)));
 
-        self.poseRibs(&wx, m, react, fall);
+        self.poseRibs(&wx, s, m, react, fall);
         self.xf = wx;
     }
 
-    fn poseRibs(self: *const Skitterer, wx: *[N]rl.Matrix, m: f32, react: f32, fall: f32) void {
-        const g = wolf.Gait{ .duty = RIB_DUTY, .lag = RIB_LAG };
-        for (0..LEGS) |i| {
+    fn poseRibs(self: *const Skitterer, wx: *[N]rl.Matrix, s: f32, m: f32, react: f32, fall: f32) void {
+        const base = mul3(scaleM(s, s, s), ry(mathx.degrees(self.facing)), heromod.rootAt(self.pos));
+        const travel = mathx.smoothstep(0, IDLE_SPEED, self.speedS);
+        for (RIB, 0..) |rib, i| {
             const side = ribSide(i);
-            const p = ribPair(i);
-            const ph = mathx.wrap01(self.phase +
-                RIB_LAG * @as(f32, @floatFromInt(p)) +
-                (if (side < 0) RIB_SIDE_LAG else 0));
-            const down = wolf.planted(ph, g);
-            // -1 fully aft, +1 fully forward: the stance half runs backwards and the swing half returns.
-            const along: f32 = if (down)
-                1.0 - 2.0 * (ph / g.duty)
-            else
-                -1.0 + 2.0 * ((ph - g.duty) / (1.0 - g.duty));
-            const lift: f32 = if (down) 0 else mathx.sinf((ph - g.duty) / (1.0 - g.duty) * std.math.pi) * m;
-            const swing = RIB.swing[i] * along * m;
-            const curl = (RIB_LIFT * 34.0 * lift + 16.0 * react + 42.0 * fall) * mathx.maxF(m, if (down) 1.0 else 0.35);
-            heromod.setJoint(wx, &self.rest, ribUp(i), KEEL, mul(rx(swing), rz(-side * curl)));
-            heromod.setJoint(wx, &self.rest, ribLo(i), ribUp(i), mul(
-                rx(-swing * 0.35),
-                rz(side * (RIB_FOLD * lift * m + 0.35 * curl)),
+            const ph = mathx.wrap01(self.phase + RIB_LAG * @as(f32, @floatFromInt(ribPair(i))) + (if (side < 0) RIB_SIDE_LAG else 0));
+            const u = @max(0, (ph - RIB_DUTY) / (1 - RIB_DUTY));
+            const lift = mathx.sinf(std.math.pi * u);
+            const along = 0.5 * RIB_DUTY - ph + u * u * (3 - 2 * u);
+            const toe = foe.markOn(base, v3(
+                rib.foot.x * (1 - 0.64 * fall + 0.10 * react),
+                rib.foot.y + W * (0.22 * lift * lift * m + 0.35 * fall),
+                rib.foot.z + STRIDE * along * travel,
             ));
+            const root = foe.markOn(wx[KEEL], mathx.subV(self.rest[ribUp(i)], self.rest[KEEL]));
+            const pole = mathx.subV(foe.markOn(base, v3(side, 0.3, CAGE_Z[ribPair(i)] * 0.36)), self.pos);
+            const chain = mathx.twoBone(root, toe, rib.upperLen * s, rib.lowerLen * s, pole);
+            wx[ribUp(i)] = foe.alongBone(base, rib.upper, mathx.subV(chain.joint, root), root);
+            wx[ribLo(i)] = foe.alongBone(base, rib.lower, mathx.subV(chain.end, chain.joint), chain.joint);
         }
     }
 };
@@ -745,7 +748,12 @@ fn vertebra(b: *Builder, rng: *mathx.Rng, at: rl.Vector3, dir: rl.Vector3, len: 
         const u = (@as(f32, @floatFromInt(i)) + 0.5) / @as(f32, @floatFromInt(n));
         const c = v3(at.x + dir.x * len * u, at.y + dir.y * len * u, at.z + dir.z * len * u);
         const wobble = rng.range(0.82, 1.22);
-        b.addBlob(c, v3(r * 1.24 * wobble, r * 0.62, r * 0.70 * wobble), 5, 7, BONE_LT);
+        b.addBlob(c, v3(r * 1.28 * wobble, r * 0.84, r * 1.04 * wobble), 6, 10, BONE_LT);
+        for ([_]f32{ -1, 1 }) |side| {
+            const root = mathx.addV(c, v3(side * r * 0.73, 0, 0));
+            const end = mathx.addV(c, v3(side * r * 1.92 * wobble, -r * 0.51, -r * 0.85));
+            b.addCapsule(root, end, r * 0.42, r * 0.18, 7, BONE_DK);
+        }
         if (fins) b.addCapsule(
             c,
             v3(c.x + rng.signed() * r * 0.30, c.y + r * 1.55 * rng.range(0.72, 1.25), c.z - r * 0.55),
@@ -797,6 +805,12 @@ fn buildBone(b: *Builder, i: usize, rest: [N]rl.Vector3) void {
                 else => 0.062 * W,
             };
             vertebra(b, &rng, mathx.zero3, dir, len * 0.98, r, i != SP3);
+            if (i != SP0) {
+                for ([_]f32{ -1, 1 }) |side| {
+                    const tendon = v3(side * 0.82 * r, 0, 0.45 * r);
+                    b.addCapsule(tendon, mathx.addV(off, mathx.scaleV(tendon, 0.72)), r * 0.19, r * 0.14, 7, SINEW);
+                }
+            }
             if (i == SP0) {
                 b.addBlob(v3(0, 0.02 * W, 0.05 * W), v3(0.155 * W, 0.130 * W, 0.150 * W), 6, 8, BONE);
                 b.addBlob(v3(0.075 * W, -0.02 * W, 0.02 * W), v3(0.060 * W, 0.090 * W, 0.075 * W), 5, 6, SINEW);
@@ -806,26 +820,26 @@ fn buildBone(b: *Builder, i: usize, rest: [N]rl.Vector3) void {
         BLADE => {
             headBase(b, &rng);
             b.addBlob(EYE_C, v3(0.245 * W, 0.140 * W, 0.100 * W), 7, 12, EYE_GREEN);
-            b.addBlob(v3(EYE_C.x, EYE_C.y + 0.005 * W, EYE_C.z + 0.088 * W), v3(0.088 * W, 0.096 * W, 0.038 * W), 5, 9, PUPIL);
+            b.addBlob(v3(EYE_C.x, EYE_C.y + 0.005 * W, EYE_C.z + 0.088 * W), v3(0.051 * W, 0.111 * W, 0.038 * W), 9, 14, PUPIL);
+            b.addBlob(mathx.addV(EYE_C, v3(-0.027 * W, 0.058 * W, 0.120 * W)), v3(0.022 * W, 0.021 * W, 0.012 * W), 5, 8, BONE_LT);
         },
         else => {
             const leg = (i - LEG0) / 2;
             const lower = ((i - LEG0) % 2) == 1;
             const side = ribSide(leg);
-            const p = ribPair(leg);
-            const thick: f32 = mathx.lerpF(0.058, 0.044, @as(f32, @floatFromInt(p)) / @as(f32, PAIRS - 1)) * W;
+            const rib = RIB[leg];
+            const thick = rib.thick;
             if (!lower) {
-                const off = mathx.subV(rest[ribLo(leg)], rest[ribUp(leg)]);
+                const off = rib.upper;
                 const mid = v3(off.x * 0.52 + side * 0.10 * W, off.y * 0.60, off.z);
                 b.addCapsule(mathx.zero3, mid, thick, thick * 0.92, 7, BONE);
                 b.addCapsule(mid, off, thick * 0.92, thick * 0.80, 7, BONE_LT);
                 b.addBlob(mathx.zero3, v3(thick * 1.5, thick * 1.4, thick * 1.7), 5, 6, BONE_DK);
             } else {
-                const tip = v3(
-                    (RIB_FOOT_X * PAIR_REACH[p] * side) * W - rest[ribLo(leg)].x,
-                    -rest[ribLo(leg)].y,
-                    rest[ribLo(leg)].z * 0.06,
-                );
+                const tip = rib.lower;
+                b.addBlob(mathx.zero3, v3(thick, thick * 1.11, thick), 6, 9, BONE_LT);
+                const spur = v3(side * thick * 2.2, thick * 1.6, -thick * 1.5);
+                b.addCapsule(mathx.zero3, spur, thick * 0.7, thick * 0.24, 7, BONE_DK);
                 const mid = v3(tip.x * 0.55 + side * 0.06 * W, tip.y * 0.42, tip.z * 0.55);
                 b.addCapsule(mathx.zero3, mid, thick * 0.80, thick * 0.62, 7, BONE);
                 b.addCapsule(mid, tip, thick * 0.62, thick * 0.30, 6, BONE_LT);
@@ -858,9 +872,7 @@ test "THE HURT SPHERE IS THE CAGE — you hit the body, and the blade over it is
     std.debug.print("\n  cage centre {d:.2} m, sphere r {d:.2} m ({d:.2}..{d:.2}); blade tip {d:.2} m up\n", .{ c.y, r, c.y - r, c.y + r, restTip.y });
     // THE GAIT'S OWN FREQUENCY, WHICH IS WHAT READ AS FREAKY — `RUN_SPEED / STRIDE` and nothing else. Under 7 a second, or the cage buzzes instead of loping.
     const waveHz = RUN_SPEED / STRIDE;
-    std.debug.print("  …rib wave {d:.1} a second at {d:.1} m/s, swing {d:.0} deg off a {d:.2} m rib (the clamp bites at 58)\n", .{ waveHz, RUN_SPEED, RIB.swing[0], RIB.reach[0] });
     try std.testing.expect(waveHz < 7.0);
-    for (RIB.swing) |sw| try std.testing.expect(sw < 57.0);
     try std.testing.expect(c.y - r <= 0.02);
     try std.testing.expect(c.y + r > s.rest[SP1].y);
     s.stageGather(1.0);
@@ -884,16 +896,30 @@ test "ANY CONNECTION INTERRUPTS IT — poise under the hero's lightest swing" {
     try std.testing.expect(light.vit.hit(heromod.ATK_LIGHT_HIT) != .none);
 }
 
-test "THE RIBS DO NOT SKATE — the swing amplitude is SOLVED off the stride, so a planted tip tracks the body" {
-    var worst: f32 = 0;
-    for (0..LEGS) |i| {
-        const reach = RIB.reach[i];
-        const covered = 2.0 * reach * mathx.sinf(mathx.radians(RIB.swing[i]));
-        const want = STRIDE * RIB_DUTY;
-        std.debug.print("  rib {d}: reach {d:.3} m, swing {d:.1} deg, tip covers {d:.3} m against a {d:.3} m stance\n", .{ i, reach, RIB.swing[i], covered, want });
-        worst = mathx.maxF(worst, @abs(covered - want));
+test "six planted rib tips hold still through a stride of keel roll and heave" {
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |size| {
+        var s = Skitterer.spawn(v3(2, 1, 3), 0.7, size, 0.3);
+        for ([_]f32{ IDLE_SPEED, RUN_SPEED }) |speed| {
+            s.speedS = speed;
+            var last = [_]?rl.Vector3{null} ** LEGS;
+            for (0..144) |tick| {
+                s.phase = @as(f32, @floatFromInt(tick)) / 144;
+                s.pos = mathx.addV(s.home, mathx.scaleV(mathx.headingDir(s.facing), STRIDE * size * s.phase));
+                s.pose();
+                for (RIB, 0..) |rib, i| {
+                    const ph = mathx.wrap01(s.phase + RIB_LAG * @as(f32, @floatFromInt(ribPair(i))) + (if (ribSide(i) < 0) RIB_SIDE_LAG else 0));
+                    const tip = foe.markOn(s.xf[ribLo(i)], rib.lower);
+                    const knee = foe.markOn(s.xf[ribUp(i)], rib.upper);
+                    try std.testing.expect(mathx.lenV(mathx.subV(knee, foe.markOn(s.xf[ribLo(i)], mathx.zero3))) < 0.0001);
+                    if (ph < RIB_DUTY) {
+                        try std.testing.expectApproxEqAbs(s.pos.y + rib.foot.y * size, tip.y, 0.0001);
+                        if (last[i]) |prev| try std.testing.expect(mathx.lenV(mathx.subV(tip, prev)) < 0.0001);
+                        last[i] = tip;
+                    } else last[i] = null;
+                }
+            }
+        }
     }
-    try std.testing.expect(worst < 0.002);
 }
 
 test "THE WAVE IS METACHRONAL — most of the six are always down, and never all at once" {

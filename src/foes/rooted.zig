@@ -153,7 +153,10 @@ comptime {
 
 const EYE_Y: f32 = 0.30 * H;
 const EYE_HALF: f32 = 0.21;
-const EYE_Z: f32 = 0.45;
+const EYE_Z: f32 = 0.50;
+const BROW: f32 = 0.119;
+const EYE_R: f32 = 0.072;
+const LID_CENTER = v3(0, -BROW, 0.02);
 
 const BOLE_Y: f32 = 0.42 * H;
 const BOLE2_Y: f32 = 0.34 * H;
@@ -165,8 +168,8 @@ const REST = blk: {
     var r = [_]rl.Vector3{mathx.zero3} ** N;
     r[BOLE] = v3(0, 0, 0);
     r[BOLE2] = v3(0, BOLE_Y, 0);
-    r[LID_L] = v3(EYE_HALF, EYE_Y, EYE_Z);
-    r[LID_R] = v3(-EYE_HALF, EYE_Y, EYE_Z);
+    r[LID_L] = v3(EYE_HALF, EYE_Y + BROW, EYE_Z);
+    r[LID_R] = v3(-EYE_HALF, EYE_Y + BROW, EYE_Z);
     for (LIMBS, 0..) |b, i| {
         const a = mathx.radians(LIMB_A[i]);
         r[b] = v3(@sin(a) * 0.34, LIMB_Y[i], @cos(a) * 0.34);
@@ -623,7 +626,7 @@ pub const Rooted = struct {
         const cocked = if (self.state == .wind) mathx.clampF(-self.swing, 0, 1) else 0;
         const lit = mathx.clampF(0.30 * self.open + 0.35 * cocked, 0, 1);
         const a = self.eyes;
-        const r = 0.072 * self.scale;
+        const r = EYE_R * self.scale;
         for ([_]f32{ 1, -1 }) |side| {
             const p = foe.markOn(self.xf[BOLE], v3(side * EYE_HALF, EYE_Y, EYE_Z + 0.04));
             rl.drawSphereEx(p, r * a * (1.0 + 0.25 * lit), 8, 10, mathx.withAlpha(mathx.lerpColor(EYE_DIM, EYE_LIT, lit), mathx.u8f(255.0 * a)));
@@ -740,7 +743,8 @@ pub const Rooted = struct {
         self.xf[BOLE2] = mul(mul3(ry(self.angles[1] * 0.5), rx(self.angles[0] * 0.55), place(REST[BOLE2])), self.xf[BOLE]);
 
         inline for ([_]usize{ LID_L, LID_R }, [_]f32{ 1, -1 }) |b, side| {
-            self.xf[b] = mul(mul3(rz(side * LID_SWING * 0.25 * self.eyes), rx(-LID_SWING * self.eyes), place(REST[b])), self.xf[BOLE]);
+            const lift = mathx.smoothstep(if (side > 0) 0 else 0.14, if (side > 0) 0.88 else 1, self.eyes);
+            self.xf[b] = mul(mul3(rz(side * 13 * lift), rx(-LID_SWING * lift), place(REST[b])), self.xf[BOLE]);
         }
         for (LIMBS, 0..) |b0, i| {
             for (0..SEGS) |seg| {
@@ -750,7 +754,7 @@ pub const Rooted = struct {
             }
         }
         const heave = 22 * self.open;
-        self.xf[CLAW_L] = mul(mul(rx(-heave), place(REST[CLAW_L])), root);
+        self.xf[CLAW_L] = mul(mul(rx(-heave + 4.2 * art.glance(self.elapsed * 0.39 - 0.38, self.seed)), place(REST[CLAW_L])), root);
         self.xf[CLAW_R] = mul(mul(rx(-heave * 0.7 + 2.8 * art.glance(self.elapsed * 0.39, self.seed)), place(REST[CLAW_R])), root);
     }
 };
@@ -816,22 +820,7 @@ fn baseMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0x2007ED);
     b.setMat(.wood);
-    b.addCapsule(v3(0, 0, 0), v3(0, 0.10 * H, 0), 0.78, 0.62, 14, BARK_OLD);
-    var r: i32 = 0;
-    while (r < 6) : (r += 1) {
-        const a = std.math.tau * @as(f32, @floatFromInt(r)) / 6.0 + rng.signed() * 0.3;
-        const end = v3(mathx.cosf(a) * rng.range(0.9, 1.5), 0.04, mathx.sinf(a) * rng.range(0.9, 1.5));
-        const elbow = v3(end.x * 0.53 + rng.signed() * 0.1, rng.range(0.14, 0.24), end.z * 0.58);
-        b.addCapsule(v3(0, 0.40, 0), elbow, 0.19, 0.13, 9, BARK_OLD);
-        b.addCapsule(
-            elbow,
-            end,
-            0.13,
-            0.055,
-            9,
-            BARK_OLD,
-        );
-    }
+    wood.rootsInto(&b, &rng, .{ .n = 7, .up = 0.61, .reach = 1.34, .deep = 0.73, .r0 = 0.25, .r1 = 0.075, .heave = 0.19, .col = BARK_OLD });
     b.setMat(.plant);
     var g: i32 = 0;
     while (g < 4) : (g += 1) propart.tuftInto(&b, &rng, rng.signed() * 1.4, rng.signed() * 1.4, 0.9);
@@ -859,7 +848,24 @@ fn boleMesh(seg: usize) rl.Mesh {
     const bark = if (seg == 0) LIMB_LT else LIMB_BARK;
     const middle = lerpF(r0, r1, 0.53);
     b.addCapsule(line[0], bend, r0, middle, 14, bark);
-    b.addCapsule(bend, line[2], middle, r1, 14, bark);
+    b.addCapsule(bend, line[2], middle, r1, 17, bark);
+    if (seg == 0) {
+        for ([_]f32{ -1, 1 }) |side| {
+            const x = side * EYE_HALF;
+            b.addBlob(v3(x, EYE_Y, EYE_Z - 0.121), v3(0.207, 0.234, 0.142), 8, 13, BARK_DK);
+            b.addBlob(v3(x, EYE_Y, EYE_Z - 0.014), v3(0.145, 0.104, 0.046), 7, 12, LIMB_BARK);
+            const ridge = v3(x + side * 0.087, EYE_Y + BROW + 0.031, EYE_Z - 0.05);
+            b.addCapsule(v3(side * 0.043, EYE_Y + 0.09, EYE_Z - 0.018), ridge, 0.056, 0.096, 9, BARK_OLD);
+            b.addCapsule(ridge, v3(x + side * 0.12, EYE_Y + 0.56 + 0.12 * side, 0.19), 0.092, 0.041, 8, BARK_OLD);
+        }
+    }
+    for (0..3) |i| {
+        const u = @as(f32, @floatFromInt(i)) * 0.17;
+        const shelf = mathx.addV(bend, v3((0.75 - u) * middle, (u - 0.15) * len, (0.52 + u) * middle));
+        const r = middle * (0.54 - u);
+        b.addBlob(shelf, v3(r, r * 0.30, r * 0.83), 6, 12, TIMBER);
+        b.addBlob(mathx.addV(shelf, v3(0, r * 0.11, 0)), v3(r * 0.97, r * 0.25, r * 0.80), 6, 12, MOSS_DK);
+    }
     var s: i32 = 0;
     while (s < 7) : (s += 1) {
         const a = std.math.tau * @as(f32, @floatFromInt(s)) / 7.0 + rng.signed() * 0.24;
@@ -868,9 +874,11 @@ fn boleMesh(seg: usize) rl.Mesh {
         const rr0 = lerpF(r0, r1, y0 / len) * 0.94;
         const rr1 = lerpF(r0, r1, y1 / len) * 0.94;
         const turn = a + rng.signed() * 0.15;
+        const start = mathx.scaleV(bend, @min(y0 / bend.y, (len - y0) / (len - bend.y)));
+        const end = mathx.scaleV(bend, @min(y1 / bend.y, (len - y1) / (len - bend.y)));
         b.addCapsule(
-            v3(mathx.cosf(a) * rr0, y0, mathx.sinf(a) * rr0),
-            v3(mathx.cosf(turn) * rr1, y1, mathx.sinf(turn) * rr1),
+            v3(start.x + mathx.cosf(a) * rr0, y0, start.z + mathx.sinf(a) * rr0),
+            v3(end.x + mathx.cosf(turn) * rr1, y1, end.z + mathx.sinf(turn) * rr1),
             rr0 * rng.range(0.06, 0.085),
             rr1 * rng.range(0.06, 0.085),
             5,
@@ -909,8 +917,8 @@ fn lidMesh(which: usize) rl.Mesh {
     var rng = mathx.Rng.init(0x11D0 + @as(u64, which));
     b.setMat(.wood);
     const w = 0.165 * rng.range(0.9, 1.1);
-    b.addBlob(v3(0, 0, 0.02), v3(w, w * rng.range(0.62, 0.8), 0.055), 4, 9, BARK_OLD);
-    b.addBlob(v3(rng.signed() * 0.05, w * 0.4, 0.05), v3(w * 0.5, w * 0.22, 0.03), 3, 6, BARK_DK);
+    b.addBlob(LID_CENTER, v3(w, BROW + 0.007, 0.055), 7, 12, BARK_OLD);
+    b.addBlob(v3(rng.signed() * 0.05, w * 0.4 - BROW, 0.05), v3(w * 0.5, w * 0.22, 0.03), 5, 9, BARK_DK);
     return b.toMesh();
 }
 
@@ -1217,6 +1225,22 @@ test "shooting it dead costs the whole quiver, which is what stands in for a ran
     var shots: u32 = 0;
     while (!v.dead and shots < 40) : (shots += 1) _ = v.hit(fire);
     try std.testing.expect(shots <= combat.FIRE_ARROWS_MAX + 1);
+}
+
+test "rooted bark lids peel clear of the amber eyes from a fixed brow" {
+    var t = Rooted.spawn(mathx.zero3, 0, 1, 0.23);
+    for ([_]usize{ LID_L, LID_R }) |lid| {
+        var y: f32 = 0;
+        for (0..33) |i| {
+            t.eyes = @as(f32, @floatFromInt(i)) / 32;
+            t.pose();
+            const at = foe.markOn(t.xf[lid], LID_CENTER);
+            try std.testing.expect(at.y >= y - 0.0001);
+            try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(t.xf[lid], mathx.zero3), REST[lid])) < 0.0001);
+            y = at.y;
+        }
+        try std.testing.expect(y > EYE_Y + EYE_R + 0.055);
+    }
 }
 
 test "rooted branches reach their whole choice band at every scale and frame rate" {

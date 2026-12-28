@@ -278,9 +278,9 @@ fn restPose() [N]rl.Vector3 {
     const sh = base[CHEST];
     r[HEAD] = v3(0, HEAD_UP * W, sh.z + HEAD_OUT * W);
     r[NECK] = v3(0, lerpF(sh.y, r[HEAD].y, NECK_MID), lerpF(sh.z, r[HEAD].z, NECK_MID * 0.75));
-    r[JAW] = v3(0, r[HEAD].y - 0.052 * W, r[HEAD].z + 0.086 * W);
-    r[EARL] = v3(0.062 * W, r[HEAD].y + 0.070 * W, r[HEAD].z - 0.048 * W);
-    r[EARR] = v3(-0.062 * W, r[HEAD].y + 0.070 * W, r[HEAD].z - 0.048 * W);
+    r[JAW] = v3(0, r[HEAD].y - 0.036 * W, r[HEAD].z + 0.022 * W);
+    r[EARL] = v3(0.052 * W, r[HEAD].y + 0.050 * W, r[HEAD].z - 0.046 * W);
+    r[EARR] = v3(-0.052 * W, r[HEAD].y + 0.050 * W, r[HEAD].z - 0.046 * W);
     r[ANTL] = v3(0.050 * W, r[HEAD].y + 0.086 * W, r[HEAD].z - 0.010 * W);
     r[ANTR] = v3(-0.050 * W, r[HEAD].y + 0.086 * W, r[HEAD].z - 0.010 * W);
     r[STALK] = v3(0, sh.y + 0.150 * W, sh.z - 0.120 * W);
@@ -657,7 +657,7 @@ pub const Deer = struct {
     fn travel(self: *Deer, dt: f32, bounds: f32) void {
         const step = self.speed * dt;
         mathx.stepXZ(&self.pos, mathx.headingDir(self.facing), step, bounds);
-        self.phase = mathx.wrap01(self.phase + step / wolf.strideFor(self.speed));
+        self.phase = mathx.wrap01(self.phase + step / (wolf.strideFor(self.speed) * self.scale));
     }
 
     fn tryButt(self: *Deer, hero: rl.Vector3) void {
@@ -810,12 +810,16 @@ pub const Deer = struct {
             ry(LOOK_DEG * 0.5 * self.look),
             rz(SWAY_DEG * 0.6 * sway),
         ));
-        heromod.setJoint(&wx, &self.rest, JAW, HEAD, rx(-6.0 - 10.0 * react - 8.0 * wilt));
-        const earFlick = 6.0 * mathx.sinf(self.elapsed * 2.3 + self.seed * 5.0) + 14.0 * react;
-        heromod.setJoint(&wx, &self.rest, EARL, HEAD, mul(rx(-8.0 - earFlick), rz(22.0 - LOOK_DEG * 0.3 * self.look)));
-        heromod.setJoint(&wx, &self.rest, EARR, HEAD, mul(rx(-8.0 + earFlick + 17.0 * art.glance(self.elapsed * 1.38, self.seed)), rz(-22.0 - LOOK_DEG * 0.3 * self.look)));
-        heromod.setJoint(&wx, &self.rest, ANTL, HEAD, rz(3.0 * sway));
-        heromod.setJoint(&wx, &self.rest, ANTR, HEAD, rz(-3.0 * sway));
+        const open = self.openAmt();
+        const call = mathx.clampF(open, 0, 1.1) * (1 - wilt);
+        heromod.setJoint(&wx, &self.rest, JAW, HEAD, rx(5 + 23 * call + 17 * react + 13 * wilt));
+        const pin = 24 * gather + 18 * react + 31 * wilt;
+        const earFlick = (1 - wilt) * 6 * mathx.sinf(self.elapsed * 2.3 + self.seed * 5.0);
+        const spread = 36 + 19 * call + 0.58 * pin;
+        heromod.setJoint(&wx, &self.rest, EARL, HEAD, mul(rx(-8 - pin - earFlick), rz(-spread - LOOK_DEG * 0.3 * self.look)));
+        heromod.setJoint(&wx, &self.rest, EARR, HEAD, mul(rx(-8 - pin + earFlick + 17 * (1 - wilt) * art.glance(self.elapsed * 1.38, self.seed)), rz(spread - LOOK_DEG * 0.3 * self.look)));
+        heromod.setJoint(&wx, &self.rest, ANTL, HEAD, rx(0));
+        heromod.setJoint(&wx, &self.rest, ANTR, HEAD, rx(0));
 
         const stalkOff = mathx.subV(self.rest[BLOOM], self.rest[STALK]);
         const relK = SPIT_WIND + SPIT_DUR * SPIT_RELEASE_K;
@@ -835,21 +839,24 @@ pub const Deer = struct {
             wx[STALK],
         );
 
-        const open = self.openAmt();
         const shiver = SHIVER_DEG * react * mathx.sinf(self.elapsed * SHIVER_HZ * std.math.tau);
-        const flutter = 1.3 * sway;
         for (PETALS) |q| {
+            const flutter = 1.3 * sway + (1 - wilt) * open * 2.4 * mathx.sinf(self.elapsed * 3.1 - mathx.radians(q.ang) + self.seed);
             const fold = foldOf(q, open) + q.sag * wilt + shiver * q.gain + flutter * (0.4 + 0.6 * mathx.clampF(open, 0, 1)) + recoilB * 0.6 * q.gain;
             heromod.setJoint(&wx, &self.rest, q.bone, BLOOM, mul(rx(-fold), rz(q.ang + shiver * 0.3)));
         }
 
-        const tailSwing = mathx.sinf(self.phase * std.math.tau + 1.1) * 6.0 * m + SWAY_DEG * 1.2 * sway;
+        const tailPhase = self.phase * std.math.tau + 1.1;
+        const tailSwing = SWAY_DEG * 1.2 * sway;
+        const flick = 11 * art.glance(self.elapsed * 1.3, self.seed) * (1 - wilt);
         const tailUp = 34.0 * m - 26.0 * gather - 22.0 * wilt;
-        heromod.setJoint(&wx, &self.rest, TAIL0, ROOT, mul(rx(-10.0 * m + 24.0 * react + tailUp), ry(tailSwing)));
-        heromod.setJoint(&wx, &self.rest, TAIL1, TAIL0, mul(rx(6.0 + 10.0 * react + tailUp * 0.6), ry(tailSwing * 0.7)));
-        heromod.setJoint(&wx, &self.rest, TAIL2, TAIL1, mul(rx(9.0 + 8.0 * react + tailUp * 0.35), ry(tailSwing * 0.5)));
+        heromod.setJoint(&wx, &self.rest, TAIL0, ROOT, mul(rx(-10.0 * m + 24.0 * react + tailUp), ry(tailSwing + mathx.sinf(tailPhase) * 6 * m + flick * 0.32)));
+        heromod.setJoint(&wx, &self.rest, TAIL1, TAIL0, mul(rx(6.0 + 10.0 * react + tailUp * 0.6), ry(tailSwing * 0.7 + mathx.sinf(tailPhase - 0.6) * 5 * m + flick * 0.62)));
+        heromod.setJoint(&wx, &self.rest, TAIL2, TAIL1, mul(rx(9.0 + 8.0 * react + tailUp * 0.35), ry(tailSwing * 0.5 + mathx.sinf(tailPhase - 1.1) * 4 * m + flick)));
 
-        wolf.legs(wx[0..wolf.N], self.rest[0..wolf.N], W, ph, g, stride, m, crouch, 0);
+        wolf.groundLegs(wx[0..wolf.N], self.rest[0..wolf.N], W, ph, g, stride, m, .{
+            .scale = fs, .yaw = self.facing, .ground = self.pos.y + sink, .drop = HOOF_DROP,
+        });
         self.xf = wx;
     }
 };
@@ -1183,7 +1190,7 @@ fn buildNeck(b: *Builder, rng: *mathx.Rng, rest: [N]rl.Vector3) void {
 
 fn buildSkull(b: *Builder, rng: *mathx.Rng) void {
     b.setMat(.hide);
-    b.addBlob(v3(0, 0.012 * W, -0.014 * W), v3(0.077 * W, 0.082 * W, 0.086 * W), 6, 10, HIDE);
+    b.addBlob(v3(0, 0.012 * W, -0.014 * W), v3(0.077 * W, 0.082 * W, 0.086 * W), 10, 15, HIDE);
     b.addBlob(v3(0, -0.004 * W, 0.058 * W), v3(0.050 * W, 0.053 * W, 0.072 * W), 6, 10, HIDE_DK);
     b.addBlob(v3(0, -0.016 * W, 0.111 * W), v3(0.038 * W, 0.039 * W, 0.034 * W), 5, 9, MUZZLE);
     b.addBlob(v3(0.046 * W, 0.040 * W, 0.016 * W), v3(0.026 * W, 0.020 * W, 0.030 * W), 4, 7, HIDE_LT);
@@ -1191,8 +1198,11 @@ fn buildSkull(b: *Builder, rng: *mathx.Rng) void {
     b.setMat(.plain);
     b.addBlob(v3(0.055 * W, 0.014 * W, 0.034 * W), v3(0.029 * W, 0.031 * W, 0.026 * W), 6, 9, EYE);
     b.addBlob(v3(-0.055 * W, 0.014 * W, 0.034 * W), v3(0.029 * W, 0.031 * W, 0.026 * W), 6, 9, EYE);
-    b.addBlob(v3(0.061 * W, 0.023 * W, 0.049 * W), v3(0.009 * W, 0.009 * W, 0.007 * W), 4, 7, GLINT);
-    b.addBlob(v3(-0.049 * W, 0.023 * W, 0.049 * W), v3(0.009 * W, 0.009 * W, 0.007 * W), 4, 7, GLINT);
+    for ([_]f32{ -1, 1 }) |side| {
+        b.addBlob(v3(0.070 * side * W, 0.014 * W, 0.054 * W), v3(0.013 * W, 0.005 * W, 0.008 * W), 6, 10, HIDE_DK);
+        b.addBlob(v3(0.065 * side * W, 0.023 * W, 0.056 * W), v3(0.005 * W, 0.005 * W, 0.005 * W), 4, 7, GLINT);
+        b.addBlob(v3(0.019 * side * W, -0.008 * W, 0.139 * W), v3(0.008 * W, 0.011 * W, 0.005 * W), 5, 9, rgba(2, 2, 2, 255));
+    }
     b.setMat(.plant);
     var k: u32 = 0;
     while (k < 5) : (k += 1) {
@@ -1208,17 +1218,24 @@ fn buildSkull(b: *Builder, rng: *mathx.Rng) void {
     }
 }
 
+const CHIN = v3(0, -0.012 * W, 0.092 * W);
+const EAR_TIP = v3(0.048 * W, 0.145 * W, -0.038 * W);
+
 fn buildJaw(b: *Builder, rng: *mathx.Rng) void {
     b.setMat(.hide);
     b.addCapsule(v3(0, 0, 0), v3(0, -0.008 * W, 0.092 * W), 0.030 * W, 0.022 * W, 7, HIDE_DK);
-    b.addBlob(v3(0, -0.012 * W, 0.092 * W), v3(0.024 * W, 0.020 * W, 0.026 * W), 4, 7, MUZZLE);
+    b.addBlob(CHIN, v3(0.024 * W, 0.020 * W, 0.026 * W), 6, 10, MUZZLE);
+    b.addBlob(v3(0, 0.008 * W, 0.058 * W), v3(0.021 * W, 0.010 * W, 0.042 * W), 6, 10, PETAL_DK);
     _ = rng;
 }
 
 fn buildEar(b: *Builder, side: f32) void {
     b.setMat(.hide);
-    b.addCapsule(v3(0, 0, 0), v3(side * 0.048 * W, 0.104 * W, -0.038 * W), 0.023 * W, 0.040 * W, 7, HIDE);
-    b.addBlob(v3(side * 0.040 * W, 0.086 * W, -0.030 * W), v3(0.035 * W, 0.058 * W, 0.017 * W), 5, 8, HIDE_LT);
+    const tip = v3(side * EAR_TIP.x, EAR_TIP.y, EAR_TIP.z);
+    const cup = v3(side * 0.033 * W, 0.075 * W, -0.026 * W);
+    b.addCapsule(mathx.zero3, cup, 0.019 * W, 0.035 * W, 10, HIDE);
+    b.addCapsule(cup, tip, 0.035 * W, 0.009 * W, 10, HIDE_LT);
+    b.addBlob(mathx.addV(cup, v3(0, 0, 0.023 * W)), v3(0.024 * W, 0.048 * W, 0.014 * W), 7, 10, PETAL_DK);
 }
 
 fn buildAntler(b: *Builder, rng: *mathx.Rng, side: f32) void {
@@ -1334,7 +1351,8 @@ fn buildPetal(b: *Builder, q: Petal) void {
             const cup = -0.33 * x * x + 0.115 * wave - 0.075 * mathx.cosf(9 * x);
             row[k] = mathx.addV(mid, v3(x * width, cup * width, width * x * wave * 0.083));
             const edge = @abs(x) * @abs(x);
-            colors[k] = mathx.lerpColor(tone, PETAL_LT, 0.42 * edge + 0.36 * u * u + 0.10 * (wave + 1));
+            const throat = mathx.lerpColor(PETAL_DK, tone, mathx.smoothstep(0, 0.52, u + 0.12 * wave));
+            colors[k] = mathx.lerpColor(throat, PETAL_LT, 0.38 * edge + 0.38 * u * u + 0.10 * (wave + 1));
         }
         if (j > 0) {
             for (0..row.len - 1) |k| {
@@ -1367,13 +1385,11 @@ fn spineAt(len: f32, u: f32) rl.Vector3 {
 }
 
 fn buildTail(b: *Builder, rng: *mathx.Rng, i: usize, rest: [N]rl.Vector3) void {
-    const len: f32 = switch (i) {
-        TAIL0 => mathx.lenV(mathx.subV(rest[TAIL0], rest[TAIL1])),
-        TAIL1 => mathx.lenV(mathx.subV(rest[TAIL1], rest[TAIL2])),
-        else => 0.14 * W,
+    const to = switch (i) {
+        TAIL0, TAIL1 => mathx.subV(rest[i + 1], rest[i]),
+        else => v3(0, -0.049 * W, -0.126 * W),
     };
     const r0: f32 = 0.042 * W * (if (i == TAIL0) @as(f32, 1.0) else if (i == TAIL1) @as(f32, 0.76) else @as(f32, 0.56));
-    const to = v3(0, -len * 0.35, -len * 0.9);
     b.setMat(.hide);
     b.addCapsule(v3(0, 0, 0), to, r0, r0 * 0.74, 8, HIDE_DK);
     if (i != TAIL2) return;
@@ -1433,17 +1449,54 @@ fn buildLimbBone(b: *Builder, i: usize, rest: [N]rl.Vector3, rng: *mathx.Rng) vo
     }
 }
 
+const HOOF_DROP = 0.065 * W;
 fn buildHoof(b: *Builder, rng: *mathx.Rng) void {
     b.setMat(.bark);
     const spread = 0.019 * W;
     for ([_]f32{ 1.0, -1.0 }) |side| {
         const l = 0.062 * W * rng.range(0.92, 1.10);
-        const tip = v3(side * spread * 1.15, -0.052 * W, 0.030 * W + l);
+        const tip = v3(side * spread * 1.15, 0.013 * W - HOOF_DROP, 0.030 * W + l);
         b.addCapsule(v3(side * spread, -0.006 * W, 0.006 * W), tip, 0.020 * W, 0.013 * W, 6, LIMB);
         b.addBlob(tip, v3(0.013 * W, 0.011 * W, 0.012 * W), 4, 7, LIMB_LT);
     }
     b.addCapsule(v3(0.024 * W, 0.010 * W, -0.026 * W), v3(0.030 * W, -0.020 * W, -0.040 * W), 0.009 * W, 0.004 * W, 4, LIMB);
     b.addCapsule(v3(-0.022 * W, 0.008 * W, -0.024 * W), v3(-0.027 * W, -0.016 * W, -0.036 * W), 0.008 * W, 0.004 * W, 4, LIMB);
+}
+
+test "the deer places its cloven hooves at ground height through a stride and clears them in flight" {
+    for ([_]f32{ 0.6, 1, 1.7 }) |fs| {
+        var d = Deer.spawn(v3(0, 2, 1), 0.7, fs, 0.23);
+        for ([_]f32{ 0, wolf.WALK_SPEED, CLOSE_SPEED, FLEE_SPEED }) |speed| {
+            d.speedS = speed;
+            for (0..96) |i| {
+                d.phase = @as(f32, @floatFromInt(i)) / 96;
+                d.pose();
+                const gait = wolf.gaitAt(speed);
+                const phases = wolf.limbPhases(d.phase, gait);
+                for ([_]usize{ wolf.HPAWL, wolf.HPAWR, wolf.PAWL, wolf.PAWR }, phases) |hoof, phase| {
+                    const toe = foe.markOn(d.xf[hoof], v3(0, 0.013 * W - HOOF_DROP, 0.099 * W));
+                    const y = toe.y - 0.013 * W * fs;
+                    try std.testing.expect(y >= d.pos.y - 0.001 * fs);
+                    if (speed == 0 or (hoof >= wolf.HPAWL and wolf.planted(phase, gait))) {
+                        try std.testing.expectApproxEqAbs(d.pos.y, y, 0.001 * fs);
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "the deer opens its muzzle with the flower and its ears spread clear of the rack" {
+    var d = Deer.spawn(mathx.zero3, 0, 1, 0.3);
+    const rest = foe.markOn(d.xf[JAW], CHIN);
+    const nose = v3(0, -0.016 * W, 0.111 * W);
+    try std.testing.expect(mathx.lenV(mathx.subV(rest, foe.markOn(d.xf[HEAD], nose))) < 0.05 * W);
+    d.stageGather(1);
+    try std.testing.expect(foe.markOn(d.xf[JAW], CHIN).y < rest.y - 0.025 * W);
+    for ([_]usize{ EARL, EARR }, [_]f32{ 1, -1 }) |ear, side| {
+        const tip = foe.markOn(d.xf[ear], v3(side * EAR_TIP.x, EAR_TIP.y, EAR_TIP.z));
+        try std.testing.expect(side * (tip.x - d.xf[HEAD].m12) > 0.16 * W);
+    }
 }
 
 test "THE FLOWER OPENS FOR THE VOLLEY AND NEVER MOVES HOUSE — the tell is the corolla, not a rise" {

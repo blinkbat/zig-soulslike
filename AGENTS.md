@@ -120,7 +120,7 @@ contents change together is fine.
 | `foes/npc.zig` | THE FOLK on the hero's scaffold — wanderer, caravaneer, MOSSBEARD (whose idle IS a hammer stroke) |
 | `foes/knight.zig` | BONE KNIGHT — first boss, 900 HP, tower shield, `Gas`. **The AI template for every other foe** |
 | `foes/fungalduo.zig` · `druidess.zig` | bosses two and three — abutting bands, two bars · keepaway caster, vines, three healing breaks |
-| `foes/ogre.zig` | 24 bones, high poise, never strafes; `TURN_RATE` is the class the knight is pinned into |
+| `foes/ogre.zig` | High poise, never strafes; `TURN_RATE` is the class the knight is pinned into |
 | `foes/warrior.zig` · `archer.zig` | shieldman (blocks, guard-breaks) + greatsword (hyper armour) · kite-only; owns `Shot` (arrows, bolts, rock) |
 | `foes/kobold.zig` · `fishman.zig` | the two warbands — a priest is why they are one group · held together by a NET |
 | `foes/brood.zig` · `shroom.zig` · `shroommage.zig` | mother/sacs/broodlings, venom POOLS · flings itself, poison cloud · the fireball BOUNCES |
@@ -233,9 +233,7 @@ contents change together is fine.
   `tilt` put a point 3.73 m up over a 1.71 m hero.
 - **THE CROSSING SIDESTEP IS GEOMETRY, NOT TUNED ANGLES** — one symmetric ±`STRAFE_ABD` sweep per leg, half a
   cycle apart, planted foot WORLD-FIXED. Ask for foot heights and solve for the knee.
-- **THE DEAD COLLAPSE DROPS THE PELVIS FASTER THAN `deadLegs` FOLDS THE LEGS** — soles finish ~1.0 m × scale under
-  the turf on every humanoid sharing `heromod.deadLegs`. Recorded, not patched: lifting the rig onto the floor
-  keeps the body STANDING while it sinks, which is worse.
+- **COLLAPSE CONTACTS FOLLOW THE FADE** — pass the sinking floor to `heromod.deadLegs` and `foe.restOnFloor` so the soles and equipment descend with the body.
 - **`item.Wear` IS APPEND-ONLY, AND THAT IS NOT ENOUGH ON ITS OWN** — a save's `worn:` run is positional over that
   enum, so the KIND names its own socket and the position is only a cursor.
 
@@ -278,8 +276,7 @@ pick against strings and fingers against neck.
   so a creature cannot be added unclassified). `Gait` is what the water gate reads. **`Gait.flying` IS NOT
   `airborne()`** — that one is whether a body is off the ground THIS FRAME, and it is what collision asks.
 - **Anything the map can post is a `wf.FoeKind`, APPENDED never inserted** (editor unit brushes are pinned to that
-  enum's order at comptime), plus `foeName`, a `unitTips` line, a `unitIcons` glyph and a `foeSwatch`. Several
-  kinds of one creature go in as a CONTIGUOUS RUN, pinned at comptime.
+  enum's order at comptime), plus `foeName`, a `unitTips` line, a `unitIcons` glyph and a `foeSwatch`. New variants go in a contiguous run pinned at comptime. Keep the existing shade and mourner ordinals separate.
 
 **Billing a blow.**
 
@@ -1075,13 +1072,12 @@ armour is the blow itself. A new game is bare-handed.
   **ITS TINT AND ITS VOICE ARE THE AIL'S** (`hud.ailTint`, `game.whisperLand`) — every one of them casts through
   `whisperAt`, which picks one body in reach and leaves the dose there.
 - **LEVIN AND SIPHON DO NOT CROSS THE GROUND** — they arrive on ONE body on the frame they are cast, and SIGHT
-  stands in for a flight. **THE LEVIN BUYS THE STAGGER AND NOTHING ELSE** (poise 34, past every `POISE_MAX` bar
-  the knight's 78; its STANCE stays under his own heavy swing's). **IT DOES NOT TRAVEL BECAUSE THE ELEMENT DOES
-  NOT** — the travel comes from WHERE THE SPARKS ARE PUT, laid along the blow's own segment on the landing frame.
+  stands in for a flight. As with other hits, foe flinch follows damage taken. Levin's sparks are laid along
+  the blow's own segment on the landing frame.
   **THE STROKE LEANS, AND THE LEAN IS MECHANICAL** (`game.strikeSegment`): `foe.strike` takes the shove and the
   facing snap off the segment's XZ bearing, and a plumb line has none.
 - **THE SIPHON FEEDS OFF WHAT THE BODY ACTUALLY LOST**, never off what was thrown at it — so resisted damage is
-  resisted healing and a skeleton is a bad meal. **IT IS A DRAIN, NOT A BLOW**: no poise, no stance.
+  resisted healing and a skeleton is a bad meal.
 - **THE MEMORY RACK IS THE ONLY LIMIT, AND IT IS ONE NUMBER** (`MEM_SLOTS`, three) — `beginGame` empties it, so a new
   character casts nothing until a scroll is memorized at a fire. **CARRYING THE SCROLL IS THE WHOLE GATE, AND MEMORIZING DOES NOT SPEND IT.** **THE RING IS THE
   RACK, NOT THE TABLE** (`Memory.next`) — D-pad Up walks what is memorized IN SLOT ORDER, and a spell already in
@@ -1142,8 +1138,7 @@ and never pin a test to a coordinate, yaw or count off `01_fallen_plain.world` �
   260 attempts was one tree. Stamp, re-roll until it reads, then **break it apart** (`env.explodeOp`) and it
   becomes one `at:` per instance standing exactly where it stood, since an `at` replays at the same
   `groundY(x, z)` every generator plants on. There is no way back but undo. `--explode <map>` does a whole file
-  headlessly and verifies by re-loading: same prop, solid and light counts or it refuses. **`01_fallen_plain` IS
-  ALREADY BROKEN APART.**
+  headlessly and verifies by re-loading: same prop, solid and light counts or it refuses.
 - **AN OP MAY NOT SPIN** (`Placer.BUDGET`, `Env.opsCapped`) — the generator loops were bounded only by AUTHORED
   numbers and a REJECTED candidate costs time without ever filling `MAX_PROPS`. One line op at 0.001 m over 400 m
   burnt **21 ms a rebuild placing NOTHING** (227 ms at the parser's floor), a rebuild fires after every edit, and
@@ -1185,7 +1180,7 @@ trig: wanderer_seen pri=10             # once=1 by default; once=0 or a `preserv
 
 Conditions: `always`, `never`, `flag N=0|1`, `counter N <cmp> n`, `timer N=done|running`, `elapsed <cmp> secs`,
 `region x z x1 z1`, `near npc=i r=m`, `talked dlgId`, `deaths foeKind <cmp> n`, `alive foeKind <cmp> n`. Actions:
-`dialog dlgId`, `text …`, `flag N=0|1|flip`, `counter N set|add|sub n`, `timer N=secs`, `wait secs`, `preserve`.
+`dialog dlgId`, `shop`, `smithy`, `text …`, `flag N=0|1|flip`, `counter N set|add|sub n`, `timer N=secs`, `wait secs`, `preserve`.
 `<cmp>` is `<` `<=` `=` `>=` `>`.
 
 **The editor.**
@@ -2262,9 +2257,9 @@ Keyboard+mouse or gamepad; the pad follows **Elden Ring's default layout** (ER i
 - **Sun + shadows are STILL ONE source** — `gfx.sun`, solved from the hour (`daynight.keyDir`), written only by
   `gfx.Scene.setHour`, feeding the shader, the shadow camera and `env`'s depth cull. `gfx.SUN_DIR` is the ANCHOR
   the cycle is solved through, not what casts.
-- **Shadow pass contract:** every caster draws through `game.drawCasters` (both passes, so transforms can't
+- **Shadow pass contract:** dynamic casters draw through `game.drawCasters` (both passes, so transforms can't
   drift). drawMesh/drawModel use the MATERIAL's shader, so the depth pass swaps caster shaders
-  (`setCasterShaders`) and runs BEFORE `beginDrawing`. Terrain and FLORA receive but do not cast. The ortho box
+  (`setCasterShaders`) and runs BEFORE `beginDrawing`. Ground and cliffs have separate caster passes. The ortho box
   tracks the hero, snapped to shadow texels, and tracks Y as well.
 - **The hero is per-bone matrices, not `drawModelEx`.**
 
@@ -2424,13 +2419,10 @@ Keyboard+mouse or gamepad; the pad follows **Elden Ring's default layout** (ER i
 
 ## Gaps
 
-- **Bone Knight:** no fighting stance — `poseUpper` sets no leg pose while standing, so `legChain` gives him
-  straight legs and rest-offset feet through either stroke. It cannot be bolted on AFTER `legChain` (that is the
-  hand that levels the ankle) and a bespoke walk is forbidden, so the stance has to go THROUGH `legChain` —
-  every creature's change, not his. No RIPOSTE behind the parry. His arena has a `foggate` but no `arena:` row.
+- **Bone Knight:** no RIPOSTE behind the parry. His arena has a `foggate` but no `arena:` row.
 - **Necromancer:** no `necro_*` voice family (borrows the shade's, the wand's and the skeletons').
-- **Combat:** no criticals, no guard counter, no AR × motion-value damage (flat constants). Nothing scales a
-  cast. What carries no parry window says why at its own impact site, and the `game.NO_PARRY` pairing is
+- **Combat:** no criticals, no guard counter, no AR × motion-value damage (flat constants). `Hero.castBlow` applies
+  `spellK`. What carries no parry window says why at its own impact site, and the `game.NO_PARRY` pairing is
   comptime-enforced both ways.
 - **The jump exists but little hangs off it** — no jump ATTACK, and no creature's move misses him for being over
   it (a per-move height would be authored at each `toImpact` the way a parry window is).
@@ -2447,8 +2439,6 @@ Keyboard+mouse or gamepad; the pad follows **Elden Ring's default layout** (ER i
 - **Rig:** no foot IK — `rx(bodyPitch)` rotates about the WORLD ORIGIN, so a deep lean levers a forward-swung
   foot down and feet clip a few cm on slopes. The roll has front-loaded i-frames but no collision. One leg-cycle
   is reused across run and sprint.
-- **Elevation is authored but sparsely used** — terrain casts no shadows (the painted faces do), painted water
-  is one level plane.
 - **The script layer is foundations only, but it is AUTHORABLE** (`editor.drawScriptModal`) — triggers, their
   conditions and their actions are made, named, re-kinded and thrown away from a MODAL rather than a map layer,
   because a trigger is not a place. The flag/counter/timer TABLES are authorable too, but only as a SERIAL — every

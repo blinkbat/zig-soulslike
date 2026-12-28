@@ -3,6 +3,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
 const mathx = @import("../core/mathx.zig");
+const anim = @import("../core/anim.zig");
 const combat = @import("../play/combat.zig");
 const heromod = @import("../play/hero.zig");
 const foe = @import("foe.zig");
@@ -42,7 +43,8 @@ const HEAD = 13;
 const LID = 14;
 const FANGS = 15;
 const LIDFANGS = 16;
-const N = 17;
+const FOOT0 = 17;
+const N = FOOT0 + LEGS.len;
 
 const LEGS = [4]struct { hip: usize, knee: usize, side: f32, fore: f32 }{
     .{ .hip = HIP_FL, .knee = KNEE_FL, .side = 1.0, .fore = 1.0 },
@@ -55,7 +57,9 @@ const ROOT_Y: f32 = 0.56;
 const LEG_X: f32 = 0.30;
 const LEG_Z: f32 = 0.28;
 const KNEE_Y: f32 = 0.25;
-const SHIN: f32 = KNEE_Y;
+const THIGH: f32 = 0.29;
+const SHIN: f32 = 0.285;
+const TOE_Y: f32 = 0.034;
 const NECK_STEP: f32 = 0.32;
 /// Where the chest's base sits off the last vertebra: the neck comes up UNDER it.
 const HEAD_LIFT: f32 = 0.30;
@@ -79,6 +83,7 @@ const REST = blk: {
     r[LID] = v3(r[HEAD].x, r[HEAD].y + village.CHEST_HINGE_Y, r[HEAD].z + village.CHEST_HINGE_Z);
     r[FANGS] = v3(r[HEAD].x, r[HEAD].y + village.CHEST_HINGE_Y, r[HEAD].z);
     r[LIDFANGS] = r[LID];
+    for (LEGS, 0..) |leg, i| r[FOOT0 + i] = v3(leg.side * (LEG_X + 0.088), TOE_Y, leg.fore * LEG_Z);
     break :blk r;
 };
 
@@ -133,6 +138,17 @@ const SWING_R: f32 = 2.5;
 const SWING_BEARING: f32 = 55.0;
 /// The head passes the man once; this is the half-width of the sweep's bill about its own bearing.
 const SWING_SLOT: f32 = 32.0;
+const SWEEP_ARC: f32 = 200;
+const CHEEK_X: f32 = village.CHEST_HALF_X - 0.059;
+const CHEEK_Z: f32 = 0.061;
+
+fn cheekBase(side: f32) rl.Vector3 {
+    return v3(side * CHEEK_X, village.CHEST_HINGE_Y - 0.051, CHEEK_Z);
+}
+
+fn cheekTop(side: f32) rl.Vector3 {
+    return v3(side * CHEEK_X, 0.019, CHEEK_Z - village.CHEST_HINGE_Z);
+}
 
 const DEATH_DUR: f32 = 1.35;
 const DISS_DUR: f32 = 1.0;
@@ -168,6 +184,7 @@ fn classify(dist: f32, bearingDeg: f32, biteR: f32, swingR: f32, biteReady: bool
 
 pub const Model = struct {
     bone: [N]rl.Mesh,
+    cheek: rl.Mesh,
     chest: rl.Model,
     lid: rl.Model,
     glow: rl.Model,
@@ -177,9 +194,10 @@ pub const Model = struct {
         // A slot nothing draws still holds a mesh: `gfx.uploadAll` walks every one.
         var bone = [_]rl.Mesh{std.mem.zeroes(rl.Mesh)} ** N;
         bone[ROOT] = pelvisMesh();
-        inline for (LEGS) |L| {
-            bone[L.hip] = thighMesh(L.side);
-            bone[L.knee] = shinMesh(L.side);
+        inline for (LEGS, 0..) |L, i| {
+            bone[L.hip] = thighMesh();
+            bone[L.knee] = shinMesh();
+            bone[FOOT0 + i] = toeMesh(L.side, L.fore);
         }
         bone[NECK0] = vertebraMesh(0);
         bone[NECK1] = vertebraMesh(1);
@@ -188,7 +206,7 @@ pub const Model = struct {
         bone[HEAD] = throatMesh();
         bone[FANGS] = fangsMesh(1.0);
         bone[LIDFANGS] = fangsMesh(-1.0);
-        return .{ .bone = bone, .chest = village.chestMesh(shader), .lid = village.chestLidMesh(shader), .glow = glowMesh(shader), .mat = gfx.material(shader, "bone mimic") };
+        return .{ .bone = bone, .cheek = cheekMesh(), .chest = village.chestMesh(shader), .lid = village.chestLidMesh(shader), .glow = glowMesh(shader), .mat = gfx.material(shader, "bone mimic") };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
@@ -200,6 +218,7 @@ pub const Model = struct {
         rl.drawMesh(self.chest.meshes[0], self.chest.materials[0], m.xf[HEAD]);
         rl.drawMesh(self.lid.meshes[0], self.lid.materials[0], m.xf[LID]);
         if (m.rise <= 0.001) return;
+        for (m.cheeks) |xf| rl.drawMesh(self.cheek, self.mat, xf);
         for (0..N) |i| {
             if (i == LID) continue;
             rl.drawMesh(self.bone[i], self.mat, m.xf[i]);
@@ -237,6 +256,9 @@ pub const Mimic = struct {
     phase: f32 = 0,
     moving: f32 = 0,
     swingDir: f32 = 1,
+    neckPitch: anim.Spring = .{},
+    neckTurn: anim.Spring = .{},
+    cheeks: [2]rl.Matrix = undefined,
     lid: f32 = 0,
 
     vit: combat.Vitals = combat.Vitals.initFoe(HP_MAX, POISE_MAX, STANCE_MAX).withRes(RESISTS),
@@ -493,6 +515,7 @@ pub const Mimic = struct {
         self.moving = approach(self.moving, if (moved > 0) 1.0 else 0.0, 5.0 * dt);
         if (moved > 0) self.phase = self.phase + moved * GAIT_RATE / self.scale;
         self.takeParry();
+        self.turnNeck(dt);
         self.pose();
         self.tryHit(blade);
         return self.heroHit;
@@ -524,7 +547,35 @@ pub const Mimic = struct {
     /// Degrees off her facing the head is at through the swing: starts behind her on the side he is NOT on, comes round the front and on past.
     fn sweepBearing(self: *const Mimic) f32 {
         const u = mathx.clampF((self.t - SWING_WIND) / SWING_DUR, 0, 1);
-        return self.swingDir * (-200.0 + 400.0 * foe.swingCurve(u));
+        return self.swingDir * SWEEP_ARC * (2 * foe.swingCurve(u) - 1);
+    }
+
+    fn turnNeck(self: *Mimic, dt: f32) void {
+        if (self.state != .swing) {
+            _ = self.neckTurn.step(0, 196, 0.79, dt);
+            _ = self.neckPitch.step(0, 256, 0.65, dt);
+            return;
+        }
+        const release = SWING_WIND + SWING_DUR;
+        const extension = anim.keyAt(&.{
+            .{ .t = 0, .v = 0 },
+            .{ .t = SWING_WIND * 0.28, .v = -9, .ease = .decel },
+            .{ .t = SWING_WIND * 0.9, .v = 57, .ease = .accel },
+            .{ .t = SWING_WIND, .v = 57, .ease = .hold },
+            .{ .t = release, .v = 60, .ease = .decel },
+            .{ .t = release + 0.4 * SWING_RECOVER, .v = -5, .ease = .decel },
+            .{ .t = release + SWING_RECOVER, .v = 0 },
+        }, self.t);
+        _ = self.neckPitch.step(extension, 720, 0.68, dt);
+        if (self.t < SWING_WIND) {
+            const u = mathx.smoothstep(0, SWING_WIND * 0.86, self.t);
+            self.neckTurn.set(-self.swingDir * SWEEP_ARC * u);
+        } else if (self.t < release) {
+            self.neckTurn.set(self.sweepBearing());
+        } else {
+            const u = mathx.smoothstep(0, 0.78 * SWING_RECOVER, self.t - release);
+            self.neckTurn.set(self.swingDir * (SWEEP_ARC - 360) * (1 - u));
+        }
     }
 
     pub fn tryHit(self: *Mimic, blade: foe.Blade) void {
@@ -635,7 +686,6 @@ pub const Mimic = struct {
         const dk = foe.deathK(dead, self.t, DEATH_DUR, 0.5);
         const stun = self.stunAmount();
         const bite = self.biteAmt();
-        const swing = self.swingAmt();
         const m = self.moving * (1.0 - dk);
         const bob = 0.02 * mathx.sinf(self.phase * 2.0 * std.math.tau) * m;
         const breathe = mathx.sinf(self.elapsed * 1.3 + self.seed * 6.28) * 0.008 * up;
@@ -649,31 +699,39 @@ pub const Mimic = struct {
             .lift = sink,
         }, facingDeg, self.pos);
 
-        inline for (LEGS, 0..) |L, i| {
+        const base = mul3(scaleM(fs, fs, fs), ry(facingDeg), heromod.rootAt(self.pos));
+        for (LEGS, 0..) |leg, i| {
             const pairPhase = if (i == 0 or i == 3) self.phase else self.phase + 0.5;
-            const swingL = mathx.sinf(pairPhase * std.math.tau) * 26.0 * m;
-            const lift = mathx.maxF(0, mathx.cosf(pairPhase * std.math.tau)) * 30.0 * m;
-            const tuck = (1.0 - up) * 88.0;
-            heromod.setJoint(&wx, &self.rest, L.hip, ROOT, mul(rx(-L.fore * (14.0 - swingL) - tuck * L.fore), rz(L.side * 18.0)));
-            heromod.setJoint(&wx, &self.rest, L.knee, L.hip, mul(rx(L.fore * (28.0 + lift) + tuck * L.fore * 0.6), rz(-L.side * 8.0)));
+            const step = mathx.scaleV(foe.strideOffset(pairPhase, 1 / GAIT_RATE, 0.091), m);
+            const hip = foe.markOn(wx[ROOT], mathx.subV(self.rest[leg.hip], self.rest[ROOT]));
+            const target = mathx.addV(self.rest[FOOT0 + i], step);
+            const fold = (1 - up) + 0.54 * dk;
+            const toe = foe.markOn(base, v3(target.x + leg.side * fold * 0.22, target.y, target.z + leg.fore * fold * 0.12));
+            const pole = mathx.subV(foe.markOn(base, v3(leg.side, 0.3, leg.fore * 0.45)), self.pos);
+            const solved = mathx.twoBone(hip, toe, THIGH * fs, SHIN * fs, pole);
+            const down = v3(0, -1, 0);
+            wx[leg.hip] = foe.alongBone(base, down, mathx.subV(solved.joint, hip), hip);
+            wx[leg.knee] = foe.alongBone(base, down, mathx.subV(solved.end, solved.joint), solved.joint);
+            wx[FOOT0 + i] = mul3(scaleM(fs, fs, fs), ry(facingDeg), heromod.rootAt(solved.end));
         }
 
         const rear = mathx.maxF(0, -bite);
         const drive = mathx.maxF(0, bite);
         const pitch = -26.0 * rear + 34.0 * drive - 18.0 * stun + 40.0 * dk;
-        const yaw = self.swingDir * (-70.0 * mathx.maxF(0, -swing) + 0.0) + (if (self.state == .swing and self.t >= SWING_WIND) self.sweepBearing() * 0.55 else 0.0);
+        const reach = self.neckPitch.v;
         const idleSway = mathx.sinf(self.elapsed * 0.9 + self.seed * 3.0) * 5.0 * up * (1.0 - dk);
         const grow = up;
         inline for (.{ NECK0, NECK1, NECK2, NECK3 }, 0..) |b, i| {
             const share: f32 = @floatFromInt(i + 1);
             const parent: usize = if (i == 0) ROOT else b - 1;
             const off = mathx.scaleV(mathx.subV(self.rest[b], self.rest[parent]), grow);
-            const rot = mul3(rx(pitch * 0.28 + 10.0 * drive * share * 0.25 - 4.0 * rear), ry(yaw * 0.30 + idleSway * 0.3), rz(mathx.sinf(self.elapsed * 1.7 + share) * 1.5 * up));
+            const arc = reach * ([_]f32{ 0.68, 0.32, 0.16, -0.19 })[i];
+            const rot = mul3(rx(arc + pitch * 0.28 + 10.0 * drive * share * 0.25 - 4.0 * rear), ry((if (i == 0) self.neckTurn.v else 0) + idleSway * 0.3), rz(mathx.sinf(self.elapsed * 1.7 + share) * 1.5 * up));
             wx[b] = mul(mul(rot, tr(off.x, off.y, off.z)), wx[parent]);
         }
         {
             const off = mathx.scaleV(mathx.subV(self.rest[HEAD], self.rest[NECK3]), grow);
-            const headRot = mul3(rx(pitch * 0.4), ry(yaw * 0.25), rz(7 * art.glance(self.elapsed * 0.9, self.seed) * up * (1 - dk)));
+            const headRot = mul(rx(pitch * 0.4 - 0.41 * reach), rz(7 * art.glance(self.elapsed * 0.9, self.seed) * up * (1 - dk)));
             wx[HEAD] = mul(mul(headRot, tr(off.x, off.y, off.z)), wx[NECK3]);
         }
                 // THE CHEST ON THE GROUND IS EXACTLY THE PROP: the box's own frame, on the ground, facing the way it was posted.
@@ -682,9 +740,19 @@ pub const Mimic = struct {
         }
         const open = mathx.clampF(self.lid, 0, 1);
         heromod.setJoint(&wx, &self.rest, LID, HEAD, rx(-chestmod.OPEN_DEG * 0.75 * open));
-        const teeth = mathx.smoothstep(0.15, 0.85, up);
+        const teeth = mathx.smoothstep(0.15, 0.85, up) * (0.34 + 0.66 * mathx.smoothstep(0.04, 0.47, open));
         wx[FANGS] = mul(mul(scaleM(1.0, teeth, 1.0), tr(0, village.CHEST_HINGE_Y, 0)), wx[HEAD]);
         wx[LIDFANGS] = mul(scaleM(1.0, teeth, 1.0), wx[LID]);
+        for (&self.cheeks, [_]f32{ -1, 1 }) |*cheek, side| {
+            const baseAt = foe.markOn(wx[HEAD], cheekBase(side));
+            const top = foe.markOn(wx[LID], cheekTop(side));
+            const axis = mathx.subV(top, baseAt);
+            const thick = lerpF(1, 0.58, open);
+            cheek.* = mul(scaleM(thick, mathx.lenV(axis) / fs, thick), foe.alongBone(wx[HEAD], v3(0, 1, 0), axis, baseAt));
+        }
+        if (up < 1) {
+            for (NECK0..HEAD) |b| wx[b] = mul(scaleM(1, up, up), wx[b]);
+        }
         self.xf = wx;
     }
 };
@@ -797,7 +865,11 @@ fn pelvisMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0x1C01);
     b.setMat(.plain);
-    b.addBlob(v3(0, 0, 0), v3(0.26, 0.16, 0.30), 5, 10, BONE);
+    b.addBlob(v3(0, 0, 0), v3(0.26, 0.16, 0.30), 8, 14, BONE);
+    for (LEGS) |leg| {
+        const socket = mathx.subV(REST[leg.hip], REST[ROOT]);
+        b.addCapsule(v3(0.095 * leg.side, 0.022, 0.108 * leg.fore), socket, 0.090, 0.053, 10, BONE_DK);
+    }
     b.addBlob(v3(0, 0.08, -0.02), v3(0.14, 0.10, 0.22), 4, 8, BONE_DK);
     var i: u32 = 0;
     while (i < 5) : (i += 1) {
@@ -811,26 +883,31 @@ fn pelvisMesh() rl.Mesh {
     return b.toMesh();
 }
 
-fn thighMesh(side: f32) rl.Mesh {
+fn thighMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.plain);
-    const len = ROOT_Y - 0.06 - KNEE_Y;
     b.addBlob(v3(0, 0.01, 0), v3(0.07, 0.06, 0.07), 4, 8, BONE);
-    b.addCapsule(v3(0, 0, 0), v3(side * 0.04, -len, 0.02), 0.036, 0.028, 7, BONE);
+    b.addCapsule(v3(0, 0, 0), v3(0, -THIGH, 0), 0.036, 0.028, 7, BONE);
     return b.toMesh();
 }
 
-fn shinMesh(side: f32) rl.Mesh {
+fn shinMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.plain);
+    b.addBlob(v3(0, 0.01, 0), v3(0.05, 0.045, 0.05), 4, 7, BONE_DK);
+    b.addCapsule(v3(0, 0, 0), v3(0, -SHIN, 0), 0.028, 0.020, 8, BONE);
+    return b.toMesh();
+}
+
+fn toeMesh(side: f32, fore: f32) rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) 0x1C05 else 0x1C06);
     b.setMat(.plain);
-    b.addBlob(v3(0, 0.01, 0), v3(0.05, 0.045, 0.05), 4, 7, BONE_DK);
-    b.addCapsule(v3(0, 0, 0), v3(side * 0.01, -SHIN + 0.03, 0.02), 0.028, 0.020, 6, BONE);
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         const a = -0.6 + 0.6 * @as(f32, @floatFromInt(i));
         const len = 0.10 * rng.range(0.85, 1.15);
-        b.addCapsule(v3(side * 0.01, -SHIN + 0.03, 0.02), v3(side * 0.01 + mathx.sinf(a) * len, -SHIN + 0.01, 0.02 + mathx.cosf(a) * len), 0.016, 0.009, 5, BONE_DK);
+        b.addCapsule(mathx.zero3, v3(mathx.sinf(a) * len, -TOE_Y + 0.009, fore * mathx.cosf(a) * len), 0.016, 0.009, 5, BONE_DK);
     }
     return b.toMesh();
 }
@@ -857,12 +934,25 @@ fn vertebraMesh(i: u32) rl.Mesh {
     return b.toMesh();
 }
 
+fn cheekMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.skin);
+    const mid = v3(0, 0.41, -0.039);
+    b.addCapsule(mathx.zero3, mid, 0.044, 0.026, 9, GUM);
+    b.addCapsule(mid, v3(0, 1, 0), 0.026, 0.043, 9, GUM);
+    b.addCapsule(v3(0, 0, 0.024), v3(0, 1, 0.025), 0.014, 0.011, 7, rgba(108, 44, 39, 255));
+    return b.toMesh();
+}
+
 fn throatMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.plain);
     b.addBlob(v3(0, -HEAD_LIFT * 0.5, 0.02), v3(0.16, HEAD_LIFT * 0.55, 0.16), 5, 9, BONE_DK);
     b.addCapsule(v3(0, -HEAD_LIFT, 0), v3(0, 0.04, 0), 0.09, 0.14, 8, BONE);
     b.setMat(.skin);
+    b.addBlob(v3(0, village.CHEST_HINGE_Y - 0.14, 0), v3(0.42, 0.154, 0.243), 9, 17, GUM);
+    b.addBlob(v3(0, village.CHEST_HINGE_Y - 0.097, -0.013), v3(0.261, 0.131, 0.154), 9, 16, rgba(8, 3, 4, 255));
+    b.addBlob(v3(0, village.CHEST_HINGE_Y - 0.059, 0.146), v3(0.174, 0.095, 0.092), 9, 15, rgba(104, 33, 37, 255));
     inline for (.{ 1.0, -1.0 }) |side| {
         b.addCapsule(v3(side * 0.10, -HEAD_LIFT * 0.6, -0.06), v3(side * 0.30, 0.06, -0.10), 0.02, 0.014, 5, GUM);
         b.addCapsule(v3(side * 0.08, -HEAD_LIFT * 0.6, 0.06), v3(side * 0.28, 0.06, 0.14), 0.02, 0.014, 5, GUM);
@@ -884,10 +974,14 @@ fn fangsMesh(dir: f32) rl.Mesh {
     var i: u32 = 0;
     while (i < 9) : (i += 1) {
         const x = -hx + 0.10 + (hx * 2.0 - 0.20) * @as(f32, @floatFromInt(i)) / 8.0 + rng.range(-0.02, 0.02);
-        const len = rng.range(0.11, 0.20);
+        const len = rng.range(0.11, 0.174) + (if (i == 1 or i == 7) @as(f32, 0.059) else 0);
         const base = v3(x, dir * 0.03, rimZ - 0.05);
         const tip = v3(x + rng.range(-0.02, 0.02), dir * (0.03 + len), rimZ - 0.05 + rng.range(-0.02, 0.02));
-        b.addCapsule(base, tip, 0.030 * rng.range(0.8, 1.2), 0.006, 5, if (i % 3 == 0) TOOTH_DK else TOOTH);
+        const belly = mathx.addV(mathx.lerpV(base, tip, 0.48), v3(0, 0, 0.024));
+        const tint = if (i % 3 == 0) TOOTH_DK else TOOTH;
+        const r = 0.030 * rng.range(0.8, 1.2);
+        b.addCapsule(base, belly, r, r * 0.64, 9, tint);
+        b.addCapsule(belly, tip, r * 0.64, 0.005, 8, tint);
     }
     if (dir > 0) {
         inline for (.{ 1.0, -1.0 }) |side| {
@@ -903,6 +997,46 @@ fn fangsMesh(dir: f32) rl.Mesh {
 }
 
 
+test "mimic cheek tendons bridge the lid and lower jaw at every opening" {
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |scale| {
+        var m = Mimic.spawn(v3(-2, 3, 1), 0.8, scale, 0.3);
+        m.debugWake();
+        for (0..33) |i| {
+            m.lid = @as(f32, @floatFromInt(i)) / 32;
+            m.pose();
+            for (m.cheeks, [_]f32{ -1, 1 }) |xf, side| {
+                const base = foe.markOn(m.xf[HEAD], cheekBase(side));
+                const top = foe.markOn(m.xf[LID], cheekTop(side));
+                try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(xf, mathx.zero3), base)) < 0.0001);
+                try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(xf, v3(0, 1, 0)), top)) < 0.0001);
+            }
+        }
+    }
+}
+
+test "mimic head circles outside the legs through the contact sector, then returns without snapping" {
+    for ([_]f32{ 30, 60, 144 }) |hz| {
+        for ([_]f32{ -1, 1 }) |side| {
+            var m = Mimic.spawn(v3(-1, 0, 2), 0.7, 1, 0.3);
+            m.debugWake();
+            m.debugSwing(side);
+            var samples: usize = 0;
+            while (m.state == .swing) {
+                const prev = m.headWorld();
+                _ = m.update(1 / hz, v3(0, 0, 4), 400, .{});
+                const head = m.headWorld();
+                try std.testing.expect(mathx.lenV(mathx.subV(head, prev)) * hz < 43);
+                if (m.state != .swing or m.t < SWING_WIND or m.t >= SWING_WIND + SWING_DUR) continue;
+                const delta = mathx.wrapPi(mathx.radians(m.bearingTo(head) - m.sweepBearing()));
+                try std.testing.expect(@abs(mathx.degrees(delta)) < SWING_SLOT * 0.6);
+                try std.testing.expect(mathx.distXZ(head, m.pos) > 0.95 * m.scale);
+                samples += 1;
+            }
+            try std.testing.expect(samples > 12);
+        }
+    }
+}
+
 test "a chest outside its hour neither glows nor offers to open" {
     var h = Hoard{ .model = undefined, .n = 1 };
     const m = &h.band[0];
@@ -915,6 +1049,28 @@ test "a chest outside its hour neither glows nor offers to open" {
     _ = h.update(1.0 / 60.0, hero, 400, .{});
     try std.testing.expect(h.near == null and m.asleep());
     try std.testing.expectEqual(@as(f32, 0), m.glowAmt());
+}
+
+test "mimic diagonal pairs plant across scales without changing limb lengths" {
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |size| {
+        var body = Mimic.spawn(v3(3, 2, -6), 0.7, size, 0);
+        body.stageGather(0.5);
+        body.moving = 1;
+        for (0..64) |j| {
+            body.phase = @as(f32, @floatFromInt(j)) / 64;
+            body.pose();
+            for (LEGS, 0..) |leg, i| {
+                const hip = body.xf[leg.hip];
+                const shin = body.xf[leg.knee];
+                const foot = body.xf[FOOT0 + i];
+                try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(hip, v3(0, -THIGH, 0)), foe.markOn(shin, mathx.zero3))) < 0.0001);
+                try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(shin, v3(0, -SHIN, 0)), foe.markOn(foot, mathx.zero3))) < 0.0001);
+                const y = foe.markOn(foot, v3(0, -TOE_Y, 0)).y;
+                try std.testing.expect(y >= body.pos.y - 0.0001);
+                if ((i == 0 or i == 3) == (j < 32)) try std.testing.expectApproxEqAbs(body.pos.y, y, 0.0001);
+            }
+        }
+    }
 }
 
 test "ASLEEP IT IS A CHEST: on the ground, hidden from the lock, glowing, and the prompt is a chest's" {

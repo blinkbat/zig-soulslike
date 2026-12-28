@@ -36,22 +36,25 @@ const EYE_HOT = rgba(255, 62, 34, 62);
 const PUPIL = rgba(10, 8, 6, 255);
 const CLAW = rgba(28, 26, 20, 255);
 
-const NP = 9;
+const NP = 15;
 const BODY = 0;
 const LJAW = 1;
 const THROAT = 2;
-const HAUNCH_L = 3;
-const SHANK_L = 4;
-const HAUNCH_R = 5;
-const SHANK_R = 6;
-const ARM_L = 7;
-const ARM_R = 8;
+const HIND = 3;
+const FORE = 9;
+const Limb = struct { upper: f32, lower: f32, pad: f32 };
+const HIND_LEN = Limb{ .upper = 0.295, .lower = 0.365, .pad = 0.048 };
+const FORE_LEN = Limb{ .upper = 0.168, .lower = 0.202, .pad = 0.036 };
 
 const P_JAW = v3(0, 0.24, 0.02);
 const P_SAC = v3(0, 0.12, 0.24);
+const SAC_CENTER = v3(0, -0.009, 0.028);
+const SAC_RADII = v3(0.235, 0.116, 0.216);
+const HAUNCH_CENTER = v3(0, 0.26, -0.02);
+const HAUNCH_RADII = v3(0.42, 0.27, 0.45);
+const BELLY_CENTER = v3(0, 0.13, 0.10);
+const BELLY_RADII = v3(0.27, 0.13, 0.27);
 const P_HIP = v3(0.40, 0.24, -0.06);
-const P_KNEE = v3(0.47, 0.46, 0.00);
-const P_SHOULDER = v3(0.22, 0.26, 0.22);
 
 const LOCK_AT = v3(0, 0.30, 0.06);
 const BODY_CY = 0.34;
@@ -92,8 +95,6 @@ const CHOMP_CD = 0.7;
 const TURN_RATE = 5.0;
 
 const REST_EXT = 0.34;
-const HIP_SWING = 66.0;
-const KNEE_STRAIGHTEN = 104.0;
 const SHOVE_DECAY = 7.0;
 const DISS_DUR = 0.95;
 const DISSOLVE = foe.Dissolve{ .rate = 44.0, .spread = 0.55, .rise = 0.35 };
@@ -605,7 +606,8 @@ pub const Frog = struct {
         self.jaw = 1.5 + 1.5 * mathx.maxF(0, br);
                 // …and every ~17 s a GULP, on a slow clock incommensurate with the breath so the idle never reads as a loop.
         const gulp = mathx.smoothstep(0.90, 0.995, mathx.sinf(self.elapsed * 0.37 + self.seed * 9.1));
-        self.sac += 0.55 * gulp;
+        const swallow = mathx.smoothstep(0.90, 0.995, mathx.sinf((self.elapsed - 0.23) * 0.37 + self.seed * 9.1));
+        self.sac += 0.55 * swallow;
         self.jaw += 7.0 * gulp;
         self.sy -= 0.03 * gulp;
     }
@@ -894,24 +896,30 @@ pub const Frog = struct {
         var wx: [NP]rl.Matrix = undefined;
         const hinge = mul3(tr(0, -P_HIP.y, -P_HIP.z), rx(self.pitch), tr(0, P_HIP.y, P_HIP.z));
         wx[BODY] = mul3(squash, hinge, bframe);
+        const underside = @min(
+            foe.markOn(wx[BODY], HAUNCH_CENTER).y - foe.hullHalfY(wx[BODY], HAUNCH_RADII),
+            foe.markOn(wx[BODY], BELLY_CENTER).y - foe.hullHalfY(wx[BODY], BELLY_RADII),
+        );
+        wx[BODY].m13 += @max(0, self.pos.y + sink - underside);
         wx[LJAW] = place(P_JAW, rx(self.jaw), wx[BODY]);
         const sacY = 1.0 + (self.sac - 1.0) * 0.45;
-        const sacAt = v3(P_SAC.x, P_SAC.y + 0.14 * (sacY - 1.0), P_SAC.z - 0.20 * mathx.smoothstep(6, 32, self.jaw));
+        const sacAt = v3(P_SAC.x, P_SAC.y + 0.125 * (sacY - 1.0), P_SAC.z - 0.20 * mathx.smoothstep(6, 32, self.jaw));
         wx[THROAT] = place(sacAt, scaleM(self.sac, sacY, self.sac), wx[BODY]);
+        const low = foe.markOn(wx[THROAT], SAC_CENTER).y - foe.hullHalfY(wx[THROAT], SAC_RADII);
+        wx[THROAT].m13 += @max(0, self.pos.y + sink - low);
 
-        const hipDeg = (self.legExt - REST_EXT) * HIP_SWING;
-        const kneeDeg = (self.legExt - REST_EXT) * KNEE_STRAIGHTEN;
-        const kneeOff = v3(P_KNEE.x - P_HIP.x, P_KNEE.y - P_HIP.y, P_KNEE.z - P_HIP.z);
-        wx[HAUNCH_L] = place(P_HIP, rx(-hipDeg), bframe);
-        wx[SHANK_L] = place(kneeOff, rx(kneeDeg), wx[HAUNCH_L]);
-        const hipR = v3(-P_HIP.x, P_HIP.y, P_HIP.z);
-        const kneeOffR = v3(-kneeOff.x, kneeOff.y, kneeOff.z);
-        wx[HAUNCH_R] = place(hipR, rx(-hipDeg), bframe);
-        wx[SHANK_R] = place(kneeOffR, rx(kneeDeg), wx[HAUNCH_R]);
-
-        const armDeg = -28.0 * self.arm;
-        wx[ARM_L] = place(P_SHOULDER, rx(armDeg), bframe);
-        wx[ARM_R] = place(v3(-P_SHOULDER.x, P_SHOULDER.y, P_SHOULDER.z), rx(armDeg), bframe);
+        const air = mathx.smoothstep(0, 0.32, self.lift / fs);
+        const kick = air * mathx.smoothstep(REST_EXT, 1, self.legExt);
+        const heelY = HIND_LEN.pad + 0.126 * mathx.sinf(kick * std.math.pi) - 0.085 * kick;
+        const tuck = air * (1 - self.arm);
+        for ([_]f32{ 1, -1 }, 0..) |side, i| {
+            const hip = v3(side * 0.33 * self.sxz, 0.23 * self.sy, -0.165);
+            const heel = v3(side * (0.445 - 0.08 * kick), heelY, 0.055 - 0.80 * kick);
+            limbPose(wx[HIND + 3 * i ..][0..3], bframe, HIND_LEN, hip, heel, v3(side, 0.94, 0.85), 18 * side, 118 * kick);
+            const shoulder = v3(side * 0.255 * self.sxz, 0.238 * self.sy, 0.215 + 0.045 * self.arm);
+            const palm = v3(side * (0.297 + 0.045 * tuck), FORE_LEN.pad + 0.145 * tuck, 0.443 + 0.078 * air - 0.189 * tuck);
+            limbPose(wx[FORE + 3 * i ..][0..3], bframe, FORE_LEN, shoulder, palm, v3(side, 0.45, -0.8), 12 * side, 49 * tuck);
+        }
         self.xf = wx;
     }
 
@@ -987,17 +995,18 @@ fn buildMeshes() [NP]rl.Mesh {
     mesh[BODY] = bodyMesh();
     mesh[LJAW] = lowerJawMesh();
     mesh[THROAT] = throatMesh();
-    mesh[HAUNCH_L] = thighMesh(1.0);
-    mesh[SHANK_L] = shankMesh(1.0);
-    mesh[HAUNCH_R] = thighMesh(-1.0);
-    mesh[SHANK_R] = shankMesh(-1.0);
-    mesh[ARM_L] = armMesh(1.0);
-    mesh[ARM_R] = armMesh(-1.0);
+    for (0..2) |i| {
+        limbMeshes(mesh[HIND + 3 * i ..][0..3], HIND_LEN, true, 0xF60601 + i);
+        limbMeshes(mesh[FORE + 3 * i ..][0..3], FORE_LEN, false, 0xA2601 + i);
+    }
     return mesh;
 }
 
 fn tooth(b: *Builder, bpos: rl.Vector3, dir: rl.Vector3, len: f32, r: f32, col: rl.Color) void {
-    b.addCylinder(bpos, v3(bpos.x + dir.x * len, bpos.y + dir.y * len, bpos.z + dir.z * len), r, 0.004, 5, col);
+    const bend = mathx.addV(bpos, mathx.scaleV(v3(dir.x, dir.y, dir.z + 0.20), len * 0.48));
+    const tip = mathx.addV(bpos, mathx.scaleV(dir, len));
+    b.addCapsule(bpos, bend, r, r * 0.66, 9, col);
+    b.addCapsule(bend, tip, r * 0.66, 0.004, 8, col);
 }
 
 const ToothRow = struct {
@@ -1023,7 +1032,7 @@ fn toothRow(b: *Builder, cfg: ToothRow) void {
         const len = (if (tusk) cfg.tuskLen else cfg.toothLen) * (if (broken) trng.range(0.3, 0.5) else trng.range(0.72, 1.25));
         const rad = (if (tusk) cfg.tuskRad else cfg.toothRad) * trng.range(0.8, 1.2);
         const dir = v3(trng.range(-0.13, 0.13), cfg.dirY, cfg.zlean + trng.range(-0.05, 0.10));
-        const y = 0.235 + trng.range(-0.008, 0.012);
+        const y = 0.235 - cfg.dirY * 0.022 + trng.range(-0.008, 0.012);
         const z = cfg.z0 - cfg.zCurve * fx * fx;
         tooth(b, v3(fx - cfg.shift.x, y - cfg.shift.y, z - cfg.shift.z), dir, len, rad, if (trng.float() < 0.5) TOOTH else TOOTH_DK);
     }
@@ -1048,11 +1057,16 @@ fn bodyMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(4207);
     b.setMat(.hide);
-    art.mottled(&b, v3(0, 0.26, -0.02), v3(0.42, 0.27, 0.45), 18, 30, HIDE_DK, HIDE_LT, 9);
-    b.addBlob(v3(0.02, 0.43, -0.13), v3(0.29, 0.20, 0.29), 8, 13, HIDE);
+    art.mottled(&b, HAUNCH_CENTER, HAUNCH_RADII, 18, 30, HIDE_DK, HIDE_LT, 9);
+    art.mottled(&b, v3(0.02, 0.404, -0.13), v3(0.343, 0.196, 0.322), 14, 23, HIDE_DK, HIDE_LT, 15);
+    for ([_]f32{ -1, 1 }) |side| {
+        const gland = v3(side * 0.253, 0.478, 0.036);
+        b.addCapsule(v3(side * 0.228, 0.533, 0.258), gland, 0.064, 0.075, 12, HIDE_LT);
+        b.addCapsule(gland, v3(side * 0.168, 0.472, -0.302), 0.074, 0.039, 12, HIDE);
+    }
     b.addBlob(v3(-0.03, 0.28, -0.36), v3(0.19, 0.15, 0.15), 7, 12, HIDE_DK);
     b.setMat(.skin);
-    b.addBlob(v3(0, 0.13, 0.10), v3(0.27, 0.13, 0.27), 8, 13, BELLY);
+    b.addBlob(BELLY_CENTER, BELLY_RADII, 8, 13, BELLY);
     b.setMat(.hide);
 
     art.mottled(&b, v3(0, 0.345, 0.30), v3(0.33, 0.13, 0.22), 12, 24, HIDE_DK, HIDE_LT, 7);
@@ -1078,8 +1092,19 @@ fn bodyMesh() rl.Mesh {
     b.addBlob(v3(0.085, 0.395, 0.495), v3(0.023, 0.018, 0.023), 5, 8, HIDE_DK);
     b.addBlob(v3(-0.072, 0.402, 0.50), v3(0.019, 0.016, 0.020), 5, 8, HIDE_DK);
 
-    toothRow(&b, .{ .seed = 9173, .tuskLen = 0.21, .toothLen = 0.13, .tuskRad = 0.046, .toothRad = 0.030, .dirY = -1, .zlean = 0.10, .z0 = 0.50, .zCurve = 0.55 });
+    toothRow(&b, .{ .seed = 9173, .tuskLen = 0.119, .toothLen = 0.087, .tuskRad = 0.033, .toothRad = 0.020, .dirY = -1, .zlean = 0.26, .z0 = 0.525, .zCurve = 0.80 });
 
+    for ([_]f32{ -1, 1 }) |side| {
+        for (0..12) |_| {
+            const x = rng.range(0.056, 0.228) * side;
+            const z = rng.range(-0.345, 0.038);
+            const dx = (x - 0.02) / 0.343;
+            const dz = (z + 0.13) / 0.322;
+            const y = 0.404 + 0.196 * @sqrt(@max(0, 1 - dx * dx - dz * dz));
+            const r = rng.range(0.012, 0.031);
+            b.addBlob(v3(x, y - r * 0.28, z), v3(r, 0.65 * r, 1.15 * r), 5, 9, if (rng.float() < 0.65) HIDE else HIDE_LT);
+        }
+    }
     var w: i32 = 0;
     while (w < 17) : (w += 1) {
         const a = rng.angle();
@@ -1114,60 +1139,87 @@ fn lowerJawMesh() rl.Mesh {
     b.addBlob(j(0, 0.235, 0.36), v3(0.10, 0.022, 0.09), 5, 9, TONGUE);
     b.setMat(.hide);
     b.addBlob(j(0, 0.235, 0.47), v3(0.30, 0.032, 0.062), 8, 14, HIDE_DK);
-    toothRow(&b, .{ .seed = 6421, .tuskLen = 0.19, .toothLen = 0.115, .tuskRad = 0.042, .toothRad = 0.028, .dirY = 1, .zlean = 0.08, .z0 = 0.49, .zCurve = 0.55, .shift = P_JAW });
+    toothRow(&b, .{ .seed = 6421, .tuskLen = 0.136, .toothLen = 0.075, .tuskRad = 0.030, .toothRad = 0.018, .dirY = 1, .zlean = 0.16, .z0 = 0.495, .zCurve = 0.65, .shift = P_JAW });
     return b.toMesh();
 }
 
 fn throatMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
-    b.addBlob(v3(0, -0.025, 0.01), v3(0.24, 0.11, 0.20), 8, 13, SAC);
-    b.addBlob(v3(0.015, -0.075, 0.07), v3(0.165, 0.065, 0.14), 7, 11, SAC);
+    art.mottled(&b, SAC_CENTER, SAC_RADII, 15, 26, SAC, BELLY, 16);
     return b.toMesh();
 }
 
-fn thighMesh(side: f32) rl.Mesh {
-    var b = Builder.figure();
-    var rng = mathx.Rng.init(if (side > 0) 0xF60601 else 0xF60602);
-    b.setMat(.hide);
-    const knee = v3((P_KNEE.x - P_HIP.x) * side, P_KNEE.y - P_HIP.y, P_KNEE.z - P_HIP.z);
-    b.addCapsule(v3(0, 0, 0), knee, 0.19, 0.125, 12, HIDE);
-    const bulge = v3(knee.x * 0.42, knee.y * 0.42 + 0.02, knee.z * 0.42 - 0.03);
-    b.addBlob(bulge, v3(0.215 * rng.range(0.95, 1.05), 0.185, 0.20 * rng.range(0.95, 1.06)), 8, 13, HIDE_LT);
-    b.addBlob(knee, v3(0.135, 0.125, 0.13), 7, 12, HIDE);
-    return b.toMesh();
+fn limbPose(out: *[3]rl.Matrix, frame: rl.Matrix, len: Limb, root: rl.Vector3, foot: rl.Vector3, hint: rl.Vector3, yaw: f32, curl: f32) void {
+    const chain = mathx.twoBone(root, foot, len.upper, len.lower, hint);
+    const down = v3(0, -1, 0);
+    const identity = rl.math.matrixIdentity();
+    out[0] = mul(foe.alongBone(identity, down, mathx.subV(chain.joint, root), root), frame);
+    out[1] = mul(foe.alongBone(identity, down, mathx.subV(chain.end, chain.joint), chain.joint), frame);
+    out[2] = place(chain.end, mul(rx(curl), ry(yaw)), frame);
 }
 
-fn shankMesh(side: f32) rl.Mesh {
-    var b = Builder.figure();
-    var rng = mathx.Rng.init(if (side > 0) 0x5A4E01 else 0x5A4E02);
-    b.setMat(.hide);
-    const foot = v3(-0.10 * side, 0.0 - P_KNEE.y, 0.16 - P_KNEE.z);
-    b.addCapsule(v3(0, 0, 0), foot, 0.11, 0.05, 10, HIDE);
-    const heel = foot;
-    b.addBlob(v3(heel.x, heel.y + 0.015, heel.z + 0.05), v3(0.16, 0.028, 0.15), 6, 11, HIDE_DK);
-    for ([_]f32{ -1, 0, 1 }) |t| {
-        const tl = rng.range(0.17, 0.215);
-        const toe = v3(heel.x + t * (0.115 + rng.range(-0.01, 0.015)), heel.y + 0.005, heel.z + tl);
-        b.addCapsule(v3(heel.x + t * 0.05, heel.y + 0.02, heel.z + 0.05), toe, 0.030, 0.014, 6, HIDE_DK);
-        b.addBlob(v3(toe.x, toe.y, toe.z + 0.015), v3(0.014, 0.011, 0.026), 4, 7, CLAW);
+fn limbMeshes(out: *[3]rl.Mesh, len: Limb, hind: bool, seed: u64) void {
+    var rng = mathx.Rng.init(seed);
+    const r = len.pad;
+    const girth = if (hind) 3.45 * r else 1.84 * r;
+    var thigh = Builder.figure();
+    thigh.setMat(.hide);
+    const end = v3(0, -len.upper, 0);
+    thigh.addCapsule(mathx.zero3, end, girth, 0.68 * girth, 12, HIDE);
+    if (hind) {
+        art.mottled(&thigh, v3(0, -0.117, -0.018), v3(0.181, 0.215, 0.182), 12, 19, HIDE, HIDE_LT, rng.range(8, 12));
     }
-    return b.toMesh();
+    thigh.addBlob(end, v3(0.70 * girth, 0.68 * girth, 0.71 * girth), 8, 13, HIDE);
+    out[0] = thigh.toMesh();
+
+    var shin = Builder.figure();
+    shin.setMat(.hide);
+    shin.addCapsule(mathx.zero3, v3(0, -len.lower, 0), 0.58 * girth, 0.79 * r, 11, HIDE);
+    const muscle = 0.48 * girth + 0.27 * r;
+    shin.addBlob(v3(0, -0.38 * len.lower, 0.27 * r), v3(muscle, 0.41 * len.lower, muscle), 8, 12, HIDE);
+    out[1] = shin.toMesh();
+
+    var pad = Builder.figure();
+    pad.setMat(.hide);
+    pad.addBlob(v3(0, -0.11 * r, r * 0.72), v3(1.68 * r, 0.89 * r, 1.96 * r), 7, 12, HIDE_DK);
+    const count: usize = if (hind) 5 else 4;
+    var prev: rl.Vector3 = undefined;
+    for (0..count) |i| {
+        const t = @as(f32, @floatFromInt(i)) - (if (hind) @as(f32, 2) else 1.5);
+        const base = v3(t * r * 0.59, -0.41 * r, r * 1.46);
+        const z = (rng.range(4.82, 5.30) - 0.42 * t * t) * r;
+        const tip = v3(t * r * 1.55, -0.66 * r, z);
+        const bend = mathx.lerpV(base, tip, 0.72);
+        if (hind and i > 0) pad.quad(v3(base.x - 0.59 * r, base.y, base.z), prev, bend, base, v3(0, 1, 0), HIDE);
+        prev = bend;
+        pad.addCapsule(base, bend, r * 0.40, r * 0.27, 7, HIDE_DK);
+        pad.addCapsule(bend, tip, r * 0.27, r * 0.20, 7, HIDE_DK);
+        pad.addBlob(tip, v3(0.33 * r, 0.32 * r, 0.46 * r), 5, 8, CLAW);
+    }
+    out[2] = pad.toMesh();
 }
 
-fn armMesh(side: f32) rl.Mesh {
-    var b = Builder.figure();
-    var rng = mathx.Rng.init(if (side > 0) 0xA2601 else 0xA2602);
-    b.setMat(.hide);
-    const hand = v3(0.02 * side, -0.26, 0.16);
-    b.addCapsule(v3(0, 0, 0), hand, 0.072, 0.043, 9, HIDE);
-    b.addBlob(v3(hand.x, hand.y - 0.006, hand.z + 0.03), v3(0.105, 0.026, 0.10), 5, 9, HIDE_DK);
-    for ([_]f32{ -1, 0, 1 }) |t| {
-        const fl = rng.range(0.05, 0.075);
-        b.addCapsule(v3(hand.x + t * 0.045, hand.y - 0.004, hand.z + 0.06), v3(hand.x + t * 0.055, hand.y - 0.008, hand.z + 0.06 + fl), 0.014, 0.008, 5, HIDE_DK);
-        b.addBlob(v3(hand.x + t * 0.056, hand.y - 0.008, hand.z + 0.065 + fl), v3(0.010, 0.009, 0.016), 4, 7, CLAW);
+test "toad folds its knees and elbows while all four pads stay planted through compression" {
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |scale| {
+        var f = Frog.spawn(v3(2, 1, -3), 0.65, scale, 0);
+        const rest = f.xf;
+        for (0..33) |i| {
+            const k = @as(f32, @floatFromInt(i)) / 32;
+            f.resolveCoil(k, true);
+            f.pose();
+            const throat = f.xf[THROAT];
+            try std.testing.expect(foe.markOn(throat, SAC_CENTER).y - foe.hullHalfY(throat, SAC_RADII) >= f.pos.y - 0.0001);
+            for ([_]usize{ HIND, FORE }, [_]Limb{ HIND_LEN, FORE_LEN }) |start, len| {
+                for ([_]usize{ start, start + 3 }) |j| {
+                    const heel = foe.markOn(f.xf[j + 2], mathx.zero3);
+                    try std.testing.expect(mathx.lenV(mathx.subV(heel, foe.markOn(rest[j + 2], mathx.zero3))) < 1e-5);
+                    try std.testing.expectApproxEqAbs(f.pos.y, foe.markOn(f.xf[j + 2], v3(0, -len.pad, 0)).y, 1e-5);
+                    try std.testing.expect(mathx.lenV(mathx.subV(heel, foe.markOn(f.xf[j + 1], v3(0, -len.lower, 0)))) < 1e-5);
+                }
+            }
+        }
     }
-    return b.toMesh();
 }
 
 
@@ -1446,10 +1498,10 @@ test "toad posture: an interrupted gape stays continuous, and torso lean leaves 
     try std.testing.expect(mathx.lenV(mathx.subV(f.lockPoint(), before)) < 0.01);
     f.pitch = -30;
     f.pose();
-    const foot = foe.markOn(f.xf[SHANK_L], v3(-0.10, -P_KNEE.y, 0.16 - P_KNEE.z));
+    const foot = foe.markOn(f.xf[HIND + 1], v3(0, -HIND_LEN.lower, 0));
     f.pitch = 20;
     f.pose();
-    const after = foe.markOn(f.xf[SHANK_L], v3(-0.10, -P_KNEE.y, 0.16 - P_KNEE.z));
+    const after = foe.markOn(f.xf[HIND + 1], v3(0, -HIND_LEN.lower, 0));
     try std.testing.expect(mathx.lenV(mathx.subV(foot, after)) < 1e-5);
 }
 test "toad lunge: the landing hits its body-length zone and leaves distant ground safe" {

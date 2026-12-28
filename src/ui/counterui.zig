@@ -231,7 +231,10 @@ fn drawCard(r: counter.Row, h: *const heromod.Hero, cx: i32, cy: i32) void {
         itemart.draw(k, fi(cx + 12 + @divTrunc(cell, 2)), fi(cy + 12 + @divTrunc(cell, 2)), CARD_ART);
         hud.text(item.displayName(k), tx, cy + CARD_NAME_Y, hud.BODY, NAME);
         var eb: [item.EFFECT_BUF]u8 = undefined;
-        hud.text(item.effect(k, &eb), tx, cy + CARD_LINE_Y, hud.HINT, uiart.TEXT_VALUE);
+        const effect = item.effect(k, &eb);
+        const width = hud.textW(effect, hud.HINT);
+        const size = if (width > tw) @max(1, @divTrunc(hud.HINT * tw, width)) else hud.HINT;
+        hud.text(effect, tx, cy + CARD_LINE_Y, size, uiart.TEXT_VALUE);
         proseClipped(item.describe(k), tx, cy + CARD_PROSE_Y, tw, CARD_PROSE_LINES);
     } else if (r.arm) |a| {
         itemart.heldArt(a, heromod.heldGear(a, h.worn), fi(cx + 12 + @divTrunc(cell, 2)), fi(cy + 12 + @divTrunc(cell, 2)), CARD_ART);

@@ -349,13 +349,18 @@ pub const Done = struct { ok: bool, slot: usize, shelf: Shelf };
 pub fn refuses(map: []const u8) ?[]const u8 {
     if (map.len > MAP_CAP) return "is longer than a slot can hold";
     for (map) |c| {
-        if (c == ' ' or c == '\t') return "holds a space, which the `map:` row is read past";
+        if (std.ascii.isWhitespace(c)) return "holds whitespace, which ends the map name";
     }
     return null;
 }
 
+/// External dev maps may boot, but the loader only reopens worlds inside the map directory.
+pub fn canWriteMap(map: []const u8) bool {
+    return refuses(map) == null and wf.namesAMap(map);
+}
+
 pub fn writeAsync(i: usize, s: Slot) void {
-    if (refuses(s.map) != null) {
+    if (!canWriteMap(s.map)) {
         bg.mtx.lock();
         defer bg.mtx.unlock();
         finish(i, false, bg.shelf);
@@ -471,7 +476,7 @@ pub fn writeShot(i: usize) bool {
 /// WRITE BESIDE IT AND RENAME OVER IT (`worldfmt.save`'s rule, and this is the other file the game writes):
 /// `createFile` truncates first, so a render that failed part-way took the save it was replacing with it.
 pub fn writeTo(file: []const u8, s: Slot) bool {
-    if (refuses(s.map) != null) return false;
+    if (!canWriteMap(s.map)) return false;
     const d = gather(s);
     return writeData(file, &d);
 }
@@ -1385,7 +1390,7 @@ test "THE SLOT CARRIES EVERY FIELD IT NAMES — live game out, text, live game b
     scatter(&back, b.slot());
     try testing.expectEqual(out, gather(b.slot()));
 
-    try testing.expectEqual(@as(f32, 4321), b.hero.souls.shown);
+    try testing.expectEqual(@as(f64, 4321), b.hero.souls.shown);
     try testing.expectApproxEqAbs(b.hero.pos.x, b.hero.spawnPos.x, 1e-4);
     try testing.expectApproxEqAbs(b.hero.pos.z, b.hero.spawnPos.z, 1e-4);
     try testing.expectApproxEqAbs(b.hero.facing, b.hero.spawnFacing, 1e-4);
@@ -1523,6 +1528,12 @@ test "A SLOT IS WRITTEN BESIDE ITSELF AND RENAMED OVER — a refused save never 
     var s = a.slot();
     s.map = "w/" ++ "x" ** MAP_CAP;
     try testing.expect(!writeTo(tmp, s));
+    const external = "bench/other" ++ wf.EXT;
+    try testing.expect(refuses(external) == null);
+    for ([_][]const u8{ external, "./" ++ wf.START_MAP, wf.DIR ++ "/sub/other" ++ wf.EXT, wf.DIR ++ "/two\nlines" ++ wf.EXT }) |name| {
+        s.map = name;
+        try testing.expect(!writeTo(tmp, s));
+    }
     var b = Live.blank(0);
     try testing.expect(readFrom(tmp, b.slot()));
     try testing.expectEqual(@as(u32, 12), b.hero.souls.total);
@@ -1573,11 +1584,12 @@ test "a name too long to store is a refused save, not a truncated one" {
     defer std.fs.cwd().deleteFile(tmp) catch {};
     var a = Live.blank(0);
     var s = a.slot();
-    s.map = "w/" ++ "x" ** MAP_CAP;
+    const stem = "x" ** (MAP_CAP - wf.DIR.len - 1 - wf.EXT.len);
+    const fits = wf.DIR ++ "/" ++ stem ++ wf.EXT;
+    s.map = wf.DIR ++ "/x" ++ stem ++ wf.EXT;
     try testing.expect(!writeTo(tmp, s));
     try testing.expectError(error.FileNotFound, std.fs.cwd().access(tmp, .{}));
 
-    const fits = "w/" ++ "x" ** (MAP_CAP - 2);
     s.map = fits;
     try testing.expect(writeTo(tmp, s));
     var b = Live.blank(0);

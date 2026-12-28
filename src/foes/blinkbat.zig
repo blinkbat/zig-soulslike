@@ -190,6 +190,7 @@ const SNOUT = rgba(30, 19, 19, 255);
 const FANG = rgba(138, 132, 118, 255);
 const CLAW = rgba(96, 90, 82, 255);
 const EYE = rgba(228, 74, 62, 255);
+const EYE_SOCKET = v3(0.032 * H, 0.015 * H, 0.051 * H);
 const MOTE = rgba(150, 92, 128, 255);
 const RIFT = rgba(126, 78, 150, 255);
 
@@ -782,10 +783,10 @@ pub const Bat = struct {
         foe.drawParticles(&self.parts);
         if (self.gone or self.hidden()) return;
         const glow = (0.34 + 0.66 * self.gorge) * (1.0 - self.roostK);
-        const r = (0.026 + 0.012 * self.gorge) * H * self.scale * (1.0 - self.fade);
+        const r = (0.015 + 0.008 * self.gorge) * H * self.scale * (1.0 - self.fade);
         if (r <= 0) return;
         inline for (.{ 1.0, -1.0 }) |side| {
-            const at = foe.markOn(self.xf[SKULL], v3(side * 0.030 * H, 0.014 * H, 0.062 * H));
+            const at = foe.markOn(self.xf[SKULL], v3(side * EYE_SOCKET.x, EYE_SOCKET.y, EYE_SOCKET.z + 0.011 * H));
             rl.drawSphereEx(at, r, 6, 6, mathx.withAlpha(EYE, mathx.u8f(235.0 * glow)));
         }
     }
@@ -805,7 +806,8 @@ pub const Bat = struct {
         const beat = mathx.sinf(self.wingPhase * std.math.tau);
         const furl = self.roostK;
         const wing = beat * (1.0 - dk) * (1.0 - furl);
-        const bob = mathx.sinf((self.elapsed + self.seed) * 1.6) * 0.045 * H * (1.0 - dk);
+        const recoil = mathx.sinf((self.wingPhase - 0.095) * std.math.tau);
+        const bob = (0.045 * mathx.sinf((self.elapsed + self.seed) * 1.6) - 0.017 * recoil) * H * (1 - dk) * (1 - furl);
 
         const bodyPitch = 16.0 + 30.0 * bite + 46.0 * feed - 34.0 * stun - 30.0 * run + 74.0 * dk;
         const leanX = 0.28 * bodyPitch;
@@ -825,10 +827,12 @@ pub const Bat = struct {
         setLocal(&wx, NECK, self.rest, rx(neckPitch * 0.45));
         setLocal(&wx, SKULL, self.rest, mul3(rx(neckPitch * 0.55 - 20.0 * @abs(deflect)), ry(24.0 * deflect), rz(4.0 * mathx.sinf(self.elapsed * 0.7 + self.seed))));
 
-        setLocal(&wx, JAW, self.rest, rx((6.0 + 42.0 * self.motion.load + 24.0 * @abs(deflect) - 30.0 * feed) * (1.0 - furl)));
+        const gape = mathx.clampF(self.jawOpen + 0.09 * self.motion.load, 0, 1);
+        setLocal(&wx, JAW, self.rest, rx((5 + 44 * gape + 24 * @abs(deflect) - 6 * feed) * (1 - furl)));
         const flick = mathx.sinf(self.elapsed * 2.3 + self.seed * 6.28) * 5.0;
+        const listen = 22 * (1 - furl) * (1 - dk) * art.glance(self.elapsed * 1.24, self.seed);
         setLocal(&wx, EARL, self.rest, mul(rz(-16.0 - 10.0 * bite + flick), rx(-10.0)));
-        setLocal(&wx, EARR, self.rest, mul(rz(16.0 + 10.0 * bite - flick), rx(-10.0)));
+        setLocal(&wx, EARR, self.rest, mul(rz(16.0 + 10.0 * bite - flick), rx(-10.0 + listen)));
 
         const sweep = 62.0 + 26.0 * wing - 34.0 * bite + 18.0 * dk - 46.0 * furl + 32.0 * @abs(deflect);
         const fold = 34.0 - 22.0 * wing + 40.0 * bite + 30.0 * feed - 44.0 * dk + 62.0 * furl;
@@ -843,15 +847,17 @@ pub const Bat = struct {
         }
 
         const tuck = (46.0 + 16.0 * bite + 26.0 * feed - 30.0 * dk) * (1.0 - furl);
+        const curl = 9 * art.glance(self.elapsed * 1.42, self.seed) * (1 - dk) * (1 - furl);
         const swayL = mathx.sinf((self.elapsed * 1.1 + self.seed) * std.math.tau) * 4.0;
         inline for (.{ .{ HIPL, KNEEL, ANKL, 1.0 }, .{ HIPR, KNEER, ANKR, -1.0 } }) |l| {
             const side: f32 = l[3];
             setLocal(&wx, l[0], self.rest, mul(rx(tuck + side * swayL), rz(side * 6.0)));
             setLocal(&wx, l[1], self.rest, rx(-(tuck * 1.5) - 10.0 * dk));
-            setLocal(&wx, l[2], self.rest, rx(18.0 + 10.0 * bite));
+            setLocal(&wx, l[2], self.rest, mul(rx(18.0 + 10.0 * bite + side * curl), ry(side * 12 + curl)));
         }
 
         wx[HELD] = wx[WRR];
+        wx[SPINE] = mul(scaleM(1 + 0.27 * self.gorge, 1, 1 + 0.52 * self.gorge), wx[SPINE]);
         self.xf = wx;
         inline for (.{ .{ SHL, ELL, WRL, HIPL }, .{ SHR, ELR, WRR, HIPR } }, 0..) |bones, i| {
             const shoulder = foe.markOn(wx[bones[0]], mathx.zero3);
@@ -1011,7 +1017,7 @@ fn webFrame(at: rl.Vector3, a: rl.Vector3, b: rl.Vector3) rl.Matrix {
 fn webMesh(scallop: bool) rl.Mesh {
     var b = Builder.figure();
     b.setMat(.cloth);
-    const steps: usize = if (scallop) 12 else 1;
+    const steps: usize = if (scallop) 24 else 12;
     var prev = v3(1, 0, 0);
     for (1..steps + 1) |i| {
         const u = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(steps));
@@ -1019,9 +1025,11 @@ fn webMesh(scallop: bool) rl.Mesh {
         const p = v3((1 - u) * width, u * width, 0);
         const n = v3(0, 0, 1);
         const back = v3(0, 0, -1);
-        const edge = if (scallop) rgba(68, 18, 24, 255) else MEMBRANE;
-        b.triColored(.{ mathx.zero3, prev, p }, .{ n, n, n }, .{ MEMBRANE_DK, edge, edge });
-        b.triColored(.{ mathx.zero3, p, prev }, .{ back, back, back }, .{ MEMBRANE_DK, edge, edge });
+        const rib = i % 6 == 0;
+        const edge = if (rib) MEMBRANE_DK else if (scallop) rgba(68, 18, 24, 255) else MEMBRANE;
+        const last = if ((i - 1) % 6 == 0) MEMBRANE_DK else if (scallop) rgba(68, 18, 24, 255) else MEMBRANE;
+        b.triColored(.{ mathx.zero3, prev, p }, .{ n, n, n }, .{ MEMBRANE_DK, last, edge });
+        b.triColored(.{ mathx.zero3, p, prev }, .{ back, back, back }, .{ MEMBRANE_DK, edge, last });
         prev = p;
     }
     return b.toMesh();
@@ -1066,7 +1074,7 @@ fn boneMesh(i: usize) rl.Mesh {
             b.setMat(.hide);
             const up: f32 = len(CHEST, SPINE);
             b.addCapsule(v3(0, 0, 0), v3(0, up, 0), 0.086 * H, 0.104 * H, 10, HIDE);
-            b.addBlob(v3(0, up * 0.35, 0.052 * H), v3(0.074 * H, 0.070 * H, 0.056 * H), 5, 9, HIDE_DK);
+            art.mottled(&b, v3(0, up * 0.24, 0.064 * H), v3(0.079 * H, 0.091 * H, 0.066 * H), 10, 14, HIDE_DK, rgba(62, 16, 20, 255), 5);
         },
         CHEST => {
             b.setMat(.hide);
@@ -1091,13 +1099,18 @@ fn boneMesh(i: usize) rl.Mesh {
         },
         SKULL => {
             b.setMat(.hide);
-            b.addBlob(v3(0, 0.006 * H, 0.004 * H), v3(0.062 * H, 0.058 * H, 0.062 * H), 6, 10, HIDE);
+            b.addBlob(v3(0, 0.006 * H, 0.004 * H), v3(0.062 * H, 0.058 * H, 0.062 * H), 10, 16, HIDE);
             b.setMat(.skin);
             b.addCapsule(v3(0, -0.004 * H, 0.048 * H), v3(0, -0.014 * H, 0.092 * H), 0.030 * H, 0.022 * H, 8, SNOUT);
             b.addBlob(v3(0, 0.004 * H, 0.086 * H), v3(0.020 * H, 0.016 * H, 0.014 * H), 4, 7, SNOUT);
             b.setMat(.plain);
             inline for (.{ 1.0, -1.0 }) |s| {
                 const sx: f32 = s;
+                const socket = v3(sx * EYE_SOCKET.x, EYE_SOCKET.y, EYE_SOCKET.z);
+                b.addBlob(socket, v3(0.021 * H, 0.017 * H, 0.014 * H), 7, 12, HIDE_DK);
+                b.addBlob(mathx.addV(socket, v3(0, 0, 0.011 * H)), v3(0.012 * H, 0.009 * H, 0.006 * H), 6, 10, rgba(87, 15, 16, 255));
+                b.addCapsule(v3(sx * 0.014 * H, 0.024 * H, 0.057 * H), v3(sx * 0.052 * H, 0.036 * H, 0.026 * H), 0.008 * H, 0.012 * H, 8, HIDE);
+                b.addBlob(v3(sx * 0.01 * H, -0.005 * H, 0.108 * H), v3(0.006 * H, 0.006 * H, 0.004 * H), 6, 9, HIDE_DK);
                 b.addCapsule(
                     v3(sx * 0.017 * H, -0.020 * H, 0.078 * H),
                     v3(sx * 0.019 * H, -0.052 * H, 0.074 * H),
@@ -1129,7 +1142,11 @@ fn boneMesh(i: usize) rl.Mesh {
             b.setMat(.hide);
             b.addCapsule(v3(0, 0, 0), v3(side * 0.030 * H, 0.150 * H, -0.006 * H), 0.013 * H, 0.005 * H, 7, HIDE);
             b.setMat(.cloth);
-            membrane(&b, mathx.zero3, v3(side * 0.048 * H, 0.068 * H, 0), v3(side * 0.030 * H, 0.150 * H, -0.006 * H), MEMBRANE);
+            const tip = v3(side * 0.030 * H, 0.150 * H, -0.006 * H);
+            const rim = v3(side * 0.055 * H, 0.078 * H, 0.013 * H);
+            membrane(&b, mathx.zero3, rim, tip, MEMBRANE);
+            membrane(&b, mathx.zero3, tip, v3(-side * 0.019 * H, 0.067 * H, 0.016 * H), MEMBRANE);
+            b.addCapsule(rim, tip, 0.007 * H, 0.004 * H, 7, HIDE_DK);
         },
         SHL, SHR => {
             const side: f32 = if (i == SHL) 1.0 else -1.0;
@@ -1321,6 +1338,17 @@ test "THE BODY IS LARGE, and every world point it owns rides the hover" {
     try std.testing.expect(b.topWorld().y > b.centerWorld().y);
     try std.testing.expect(H > heromod.H);
     std.debug.print("  blinkbat stands {d:.2} m to the hero's {d:.2}, and hangs {d:.2}-{d:.2} m up\n", .{ H, heromod.H, HOVER_BITE, HOVER_WAIT });
+}
+
+test "a meal expands the bat's abdomen without stretching its wings or jaw" {
+    var b = testBat();
+    b.pose();
+    const before = b.xf;
+    b.gorge = 1;
+    b.pose();
+    const belly = v3(0, 0.03 * H, 0.13 * H);
+    try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(before[SPINE], belly), foe.markOn(b.xf[SPINE], belly))) > 0.06 * H);
+    for ([_]usize{ WRL, WRR, JAW }) |bone| try std.testing.expectEqual(before[bone], b.xf[bone]);
 }
 
 test "the wingspan is a wing, not a pair of arms" {

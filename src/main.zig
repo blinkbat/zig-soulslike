@@ -21,57 +21,35 @@ pub fn main() void {
         };
         return;
     }
-    // DEV ONLY: dig every water dweller's pool on a map to the dweller floor and save it.
-    if (argv.len >= 2 and std.mem.eql(u8, argv[1], "--fix-lurkers")) {
-        const path = if (argv.len >= 3) argv[2] else wf.START_MAP;
-        runFixLurkers(alloc, path) catch |e| {
-            std.debug.print("fix-lurkers FAILED: {s}\n", .{@errorName(e)});
-            std.process.exit(1);
-        };
-        return;
-    }
-    // DEV ONLY: drop every chamber on a map the land cannot roof, keep the largest one a body can walk, and open it.
-    if (argv.len >= 2 and std.mem.eql(u8, argv[1], "--fix-caves")) {
-        const path = if (argv.len >= 3) argv[2] else wf.START_MAP;
-        runFixCaves(alloc, path, hasArg(argv, "--write")) catch |e| {
-            std.debug.print("fix-caves FAILED: {s}\n", .{@errorName(e)});
-            std.process.exit(1);
-        };
-        return;
-    }
-    // DEV ONLY: move a map into a bigger world without moving the land under it.
-    if (argv.len >= 2 and std.mem.eql(u8, argv[1], "--grow")) {
-        if (argv.len < 3) {
-            std.debug.print("usage: --grow <map> [half] [--write]\n", .{});
-            std.process.exit(1);
-        }
-        // No half: the load has already put an old map on today's lattice, and this just writes it back down.
-        const half: f32 = if (argv.len >= 4 and argv[3].len > 0 and argv[3][0] != '-')
-            std.fmt.parseFloat(f32, argv[3]) catch {
-                std.debug.print("grow: {s} is not a number\n", .{argv[3]});
+    if (argv.len >= 2 and std.mem.startsWith(u8, argv[1], "--")) {
+        if (std.meta.stringToEnum(MapTool, argv[1][2..])) |tool| {
+            const args = mapArgs(tool, argv[2..]) catch |e| {
+                std.debug.print("{s}: {s}\nusage: {s} {s}\n", .{ argv[1], @errorName(e), argv[1], tool.usage() });
                 std.process.exit(1);
-            }
-        else
-            0;
-        runGrow(alloc, argv[2], half, hasArg(argv, "--write")) catch |e| {
-            std.debug.print("grow FAILED: {s}\n", .{@errorName(e)});
-            std.process.exit(1);
-        };
-        return;
-    }
-    if (argv.len >= 2 and std.mem.eql(u8, argv[1], "--explode")) {
-        const path = if (argv.len >= 3) argv[2] else wf.START_MAP;
-        runExplode(alloc, path) catch |e| {
-            std.debug.print("explode FAILED: {s}\n", .{@errorName(e)});
-            std.process.exit(1);
-        };
-        return;
+            };
+            const result: anyerror!void = switch (tool) {
+                .@"fix-lurkers" => runFixLurkers(alloc, args.path),
+                .@"fix-caves" => runFixCaves(alloc, args.path, args.write),
+                .grow => runGrow(alloc, args.path, args.half, args.write),
+                .explode => runExplode(alloc, args.path),
+            };
+            result catch |e| {
+                std.debug.print("{s} FAILED: {s}\n", .{ @tagName(tool), @errorName(e) });
+                std.process.exit(1);
+            };
+            return;
+        }
     }
     var i: usize = 1;
-    while (i + 1 < argv.len) : (i += 1) {
+    while (i < argv.len) : (i += 1) {
         if (std.mem.eql(u8, argv[i], "--map")) {
-            wf.setStartMap(argv[i + 1]);
-            std.debug.print("MAP: {s}\n", .{argv[i + 1]});
+            if (i + 1 >= argv.len or argv[i + 1].len == 0 or std.mem.startsWith(u8, argv[i + 1], "--")) {
+                std.debug.print("usage: --map <map>\n", .{});
+                std.process.exit(1);
+            }
+            const path = bootPath(argv[i + 1], @import("builtin").os.tag == .windows);
+            wf.setStartMap(path);
+            std.debug.print("MAP: {s}\n", .{path});
             break;
         }
     }
@@ -96,6 +74,82 @@ pub fn main() void {
     else
         .play;
     game.run(mode);
+}
+
+fn bootPath(raw: []u8, windows: bool) []const u8 {
+    if (windows) std.mem.replaceScalar(u8, raw, '\\', '/');
+    var path: []const u8 = raw;
+    while (std.mem.startsWith(u8, path, "./")) path = std.mem.trimLeft(u8, path[2..], "/");
+    return path;
+}
+
+const MapTool = enum {
+    @"fix-lurkers",
+    @"fix-caves",
+    grow,
+    explode,
+
+    fn usage(tool: MapTool) []const u8 {
+        return switch (tool) {
+            .@"fix-lurkers" => "[map]",
+            .@"fix-caves" => "[map] [--write]",
+            .grow => "<map> [half] [--write]",
+            .explode => "<map>",
+        };
+    }
+};
+
+const MapArgs = struct { path: []const u8, half: ?f32, write: bool };
+
+fn mapArgs(tool: MapTool, args: []const [:0]const u8) !MapArgs {
+    var path: ?[]const u8 = null;
+    var half: ?f32 = null;
+    var write = false;
+    for (args) |arg| {
+        if (std.mem.eql(u8, arg, "--write")) {
+            if (write or (tool != .grow and tool != .@"fix-caves")) return error.UnexpectedFlag;
+            write = true;
+        } else if (arg.len == 0 or std.mem.startsWith(u8, arg, "--")) {
+            return error.UnexpectedArgument;
+        } else if (path == null) {
+            path = arg;
+        } else if (tool == .grow and half == null) {
+            const value = std.fmt.parseFloat(f32, arg) catch return error.BadHalf;
+            if (!(value > 0 and value <= wf.MAX_DECLARED_HALF)) return error.BadHalf;
+            half = value;
+        } else return error.UnexpectedArgument;
+    }
+    if (path == null and (tool == .grow or tool == .explode)) return error.MissingMap;
+    return .{ .path = path orelse wf.START_MAP, .half = half, .write = write };
+}
+
+test "boot paths match the save loader without restricting external development maps" {
+    var win = ".\\.\\worlds\\test_spar.world".*;
+    var local = (".//" ++ wf.START_MAP).*;
+    var external = "..\\bench\\scene.world".*;
+    try std.testing.expectEqualStrings("worlds/test_spar.world", bootPath(&win, true));
+    try std.testing.expectEqualStrings(wf.START_MAP, bootPath(&local, false));
+    try std.testing.expectEqualStrings("../bench/scene.world", bootPath(&external, true));
+}
+
+test "map tool flags cannot stand in for paths or hide malformed sizes" {
+    const caves_default = try mapArgs(.@"fix-caves", &.{"--write"});
+    try std.testing.expectEqualStrings(wf.START_MAP, caves_default.path);
+    try std.testing.expect(caves_default.write);
+    const custom = try mapArgs(.@"fix-caves", &.{ "a.world", "--write" });
+    try std.testing.expectEqualStrings("a.world", custom.path);
+    try std.testing.expect(custom.write);
+    const grow = try mapArgs(.grow, &.{ "a.world", "450", "--write" });
+    try std.testing.expect(grow.write);
+    try std.testing.expectEqual(@as(?f32, 450), grow.half);
+    try std.testing.expect((try mapArgs(.grow, &.{"a.world"})).half == null);
+    try std.testing.expectError(error.MissingMap, mapArgs(.explode, &.{}));
+    try std.testing.expectError(error.MissingMap, mapArgs(.grow, &.{"--write"}));
+    try std.testing.expectError(error.UnexpectedFlag, mapArgs(.@"fix-lurkers", &.{"--write"}));
+    try std.testing.expectError(error.UnexpectedArgument, mapArgs(.explode, &.{ "a.world", "b.world" }));
+    for ([_][:0]const u8{ "nan", "inf", "-4", "0", "9999" }) |bad| {
+        try std.testing.expectError(error.BadHalf, mapArgs(.grow, &.{ "a.world", bad, "--write" }));
+    }
 }
 
 fn hasArg(argv: []const [:0]u8, want: []const u8) bool {
@@ -444,13 +498,13 @@ fn runFixCaves(alloc: std.mem.Allocator, path: []const u8, write: bool) !void {
 
 /// DEV ONLY: put a map in a bigger world and leave the land where it stands. Every grid is resampled from the old extent
 /// onto the new one, so a hill keeps its world coordinates. Ops, spawns and rectangles are already world-space and are not touched.
-fn runGrow(alloc: std.mem.Allocator, path: []const u8, want: f32, write: bool) !void {
+fn runGrow(alloc: std.mem.Allocator, path: []const u8, want: ?f32, write: bool) !void {
     const m = try alloc.create(wf.Map);
     defer alloc.destroy(m);
     var line: usize = 0;
     try wf.load(path, m, &line);
     const was = m.half;
-    const half = if (want > 0) want else was;
+    const half = want orelse was;
     std.debug.print("{s}: half {d:.2} -> {d:.2} m\n", .{ path, was, half });
     if (!(half > 0 and half <= wf.MAX_DECLARED_HALF)) return error.BadHalf;
     if (half < was) return error.WouldCropTheMap;

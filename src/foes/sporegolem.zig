@@ -1,3 +1,4 @@
+const anim = @import("../core/anim.zig");
 const art = @import("foeart.zig");
 const std = @import("std");
 const rl = @import("raylib");
@@ -61,6 +62,7 @@ const DISSOLVE = foe.Dissolve{ .rate = 54.0, .spread = 1.25, .rise = 0.70, .flak
 
 pub const SMASH_WIND: f32 = 0.92;
 const SMASH_FALL: f32 = 0.16;
+const SMASH_IMPACT = SMASH_FALL * 0.5;
 const SMASH_RECOVER: f32 = 0.86;
 const SMASH_CD: f32 = 2.6;
 pub const SMASH_R: f32 = 2.35;
@@ -115,13 +117,14 @@ comptime {
     std.debug.assert(@as(f32, PARTS) >= RING_RATE * 0.55 + DISSOLVE.rate * 0.7 + @as(f32, foe.WOUND_PARTS));
 }
 
-const N = 6;
+const N = 7;
 const BODY = 0;
 const CAP = 1;
 const ARML = 2;
 const ARMR = 3;
 const LEGL = 4;
 const LEGR = 5;
+const VENT = 6;
 
 const CAP_Y: f32 = 0.70 * H;
 /// WIDER THAN THE BODY, NOT WIDER THAN THE CREATURE IS TALL — 0.62 of H on a 3.15 m creature is a 3.9 m brim (`shroommage.RIM`'s ceiling).
@@ -129,6 +132,9 @@ const CAP_R: f32 = 0.33 * H;
 const ARM_Y: f32 = 0.52 * H;
 const ARM_X: f32 = 0.205 * H;
 const LEG_X: f32 = 0.13 * H;
+const STRIDE = 0.42 * H;
+const FIST_Y = -0.37 * H;
+const FIST_Z = 0.02 * H;
 
 fn restPose() [N]rl.Vector3 {
     var r: [N]rl.Vector3 = undefined;
@@ -138,6 +144,7 @@ fn restPose() [N]rl.Vector3 {
     r[ARMR] = v3(-ARM_X, ARM_Y, 0.02 * H);
     r[LEGL] = v3(LEG_X, 0.20 * H, 0);
     r[LEGR] = v3(-LEG_X, 0.20 * H, 0);
+    r[VENT] = mathx.addV(r[CAP], v3(0, -0.058 * H, 0.264 * H));
     return r;
 }
 
@@ -335,6 +342,9 @@ pub const Golem = struct {
             self.pose();
             return null;
         }
+        if (self.vit.stunned() and !self.staggered()) {
+            self.enter(if (self.vit.stunHeavy()) .stunheavy else .stunlight);
+        }
 
         const d = foe.senseHero(&self.leash, self.pos, hero, AGGRO_R);
         var blow: ?combat.Hit = null;
@@ -364,7 +374,7 @@ pub const Golem = struct {
                 if (self.t >= SMASH_WIND) self.enter(.smash_fall);
             },
             .smash_fall => {
-                if (!self.struck and self.t >= SMASH_FALL * 0.5) {
+                if (!self.struck and self.t >= SMASH_IMPACT) {
                     self.struck = true;
                     const at = self.reachPoint(SMASH_R * 0.62);
                     self.burst = at;
@@ -420,13 +430,9 @@ pub const Golem = struct {
             .dead => {},
         }
 
-        if (self.vit.stunned() and self.state != .stunlight and self.state != .stunheavy and self.state != .dead) {
-            self.enter(if (self.vit.stunHeavy()) .stunheavy else .stunlight);
-        }
-
         self.speed = if (dt > 0) moved / dt else 0;
         self.moving = mathx.approach(self.moving, if (moved > 0) 1 else 0, 4.0 * dt);
-        self.phase += self.speed * 0.55 * dt + self.moving * 0.20 * dt;
+        if (self.lift <= 0) self.phase = @mod(self.phase + moved / (STRIDE * self.scale), 1);
         self.pose();
         self.tryHit(blade);
         return blow;
@@ -462,29 +468,36 @@ pub const Golem = struct {
         const facingDeg = mathx.degrees(self.facing);
         const dk = if (self.state == .dead) mathx.smoothstep(0, 0.5, mathx.clampF(self.t / DEATH_DUR, 0, 1)) else 0;
 
-        const rear = self.rearAmt();
         const fold = self.foldAmt();
+        const rear = self.rearAmt(fold);
+        const recoil = foe.stunShape(self, foe.recoilPose);
         const lob = self.lobAmt();
-        const bob = mathx.sinf(self.phase * std.math.tau) * 0.022 * H * self.moving;
+        const bob = mathx.sinf(self.phase * std.math.tau * 2) * 0.014 * H * self.moving;
         const still = (1.0 - self.moving) * (1.0 - dk);
         const breathe = (mathx.sinf(self.elapsed * 0.9 + self.seed * 5.0) * 0.9 + mathx.sinf(self.elapsed * 0.43 + self.seed * 8.3) * 0.7) * still;
-        const trunk = -34.0 * rear + 66.0 * fold - 74.0 * dk + 30.0 * lob + 1.4 * breathe;
+        const trunk = -34.0 * rear + 66.0 * fold - 74.0 * dk + 30.0 * lob + 1.4 * breathe - 31 * recoil;
 
         var wx: [N]rl.Matrix = undefined;
         const rootY = self.rest[BODY].y + bob - 0.30 * H * dk;
-        wx[BODY] = mul3(
-            rx(trunk),
-            tr(0, rootY, 0),
-            mul(ry(facingDeg), tr(self.pos.x, self.pos.y + self.lift, self.pos.z)),
-        );
-        const swing = mathx.sinf(self.phase * std.math.tau) * 16.0 * self.moving;
+        const base = mul3(mathx.scaleM(fs, fs, fs), ry(facingDeg), tr(self.pos.x, self.pos.y + self.lift, self.pos.z));
+        wx[BODY] = mul3(rx(trunk), tr(0, rootY, 0), base);
+        const swing = mathx.cosf(self.phase * std.math.tau - 0.31) * 16.0 * self.moving * (1 - dk);
         const breatheLate = (mathx.sinf(self.elapsed * 0.9 - 0.8 + self.seed * 5.0) * 0.9 + mathx.sinf(self.elapsed * 0.43 - 0.5 + self.seed * 8.3) * 0.7) * still;
-        self.limb(&wx, CAP, mul(rx(-12.0 * rear + 24.0 * fold + 16.0 * lob + 2.1 * breatheLate), mathx.rz(4.5 * breatheLate - 3.0 * breathe)));
-        self.limb(&wx, ARML, rx(swing - 28.0 * rear + 58.0 * fold + 74.0 * lob));
-        self.limb(&wx, ARMR, rx(-swing - 28.0 * rear + 58.0 * fold + 74.0 * lob));
-        self.limb(&wx, LEGL, rx(-swing * 0.7));
-        self.limb(&wx, LEGR, rx(swing * 0.7));
-        for (&wx) |*m| m.* = mul(mathx.scaleM(fs, fs, fs), m.*);
+        self.limb(&wx, CAP, mul(rx(-12.0 * rear + 24.0 * fold + 16.0 * lob + 2.1 * breatheLate - 17 * recoil), mathx.rz(4.5 * breatheLate - 3.0 * breathe)));
+        const swell = 1 + 0.085 * breatheLate + 0.50 * @max(0, -lob) - 0.36 * fold;
+        const vent = mathx.scaleM(1 + (swell - 1) * 0.35, swell, swell);
+        wx[VENT] = mathx.placeAt(mathx.subV(self.rest[VENT], self.rest[CAP]), vent, wx[CAP]);
+        const raise = if (self.state == .slam_air) 1 - fold else rear;
+        const arm = -111 * raise - 108 * fold + 74 * lob;
+        const spread = 13 * raise + 6 * fold + 49 * recoil;
+        self.limb(&wx, ARML, mul(rx(arm + swing), mathx.rz(spread)));
+        self.limb(&wx, ARMR, mul(rx(arm - swing), mathx.rz(-spread)));
+        for ([_]usize{ LEGL, LEGR }, 0..) |leg, i| {
+            const phase = self.phase + 0.5 * @as(f32, @floatFromInt(i));
+            const step = mathx.scaleV(foe.strideOffset(phase, STRIDE, 0.048 * H), self.moving * (1 - dk));
+            const foot = tr(self.rest[leg].x, 0.25 * H + step.y - 0.14 * H * dk, step.z);
+            wx[leg] = mul3(rx(57 * dk), foot, base);
+        }
         self.xf = wx;
     }
 
@@ -493,27 +506,51 @@ pub const Golem = struct {
         wx[i] = mul(mul(local, tr(off.x, off.y, off.z)), wx[BODY]);
     }
 
-    fn rearAmt(self: *const Golem) f32 {
+    fn rearAmt(self: *const Golem, fold: f32) f32 {
         return switch (self.state) {
             .smash_wind => mathx.smoothstep(0, SMASH_WIND * 0.66, self.t),
             .slam_wind => mathx.smoothstep(0, SLAM_WIND * 0.80, self.t),
-            .smash_fall, .slam_air => 1.0 - mathx.clampF(self.t / 0.10, 0, 1),
+            .smash_fall => @max(0, 1 - fold),
+            .slam_air => 1.0 - mathx.smoothstep(0, SLAM_AIR * 0.48, self.t),
             else => 0,
         };
     }
     /// -1 wound right back over itself, +1 thrown through — the LOB's one signed channel, on its own clock. Outside `rearAmt`/`foldAmt` on purpose: those are the vertical blows, and borrowing their curves would tell the player a smash was coming.
     fn lobAmt(self: *const Golem) f32 {
         return switch (self.state) {
-            .sac_wind => -mathx.smoothstep(0, SAC_WIND * 0.72, self.t),
-            .sac_throw => mathx.lerpF(-1.0, 1.0, mathx.clampF(self.t / SAC_THROW, 0, 1)),
-            .sac_rec => 1.0 - mathx.smoothstep(0, SAC_RECOVER * 0.6, self.t),
+            .sac_wind => anim.keyAt(&.{
+                .{ .t = 0, .v = 0 },
+                .{ .t = 0.59, .v = -1, .ease = .decel },
+                .{ .t = 0.84, .v = -1, .ease = .hold },
+                .{ .t = 1, .v = 0, .ease = .accel },
+            }, self.t / SAC_WIND),
+            .sac_throw => anim.keyAt(&.{
+                .{ .t = 0, .v = 0 },
+                .{ .t = 0.78, .v = 1.09, .ease = .decel },
+                .{ .t = 1, .v = 1 },
+            }, self.t / SAC_THROW),
+            .sac_rec => anim.keyAt(&.{
+                .{ .t = 0, .v = 1 },
+                .{ .t = 0.53, .v = -0.11 },
+                .{ .t = 0.82, .v = 0 },
+            }, self.t / SAC_RECOVER),
             else => 0,
         };
     }
     fn foldAmt(self: *const Golem) f32 {
         return switch (self.state) {
-            .smash_fall => mathx.smoothstep(0, SMASH_FALL, self.t),
-            .smash_rec => 1.0 - mathx.smoothstep(0, SMASH_RECOVER * 0.55, self.t),
+            .smash_fall => anim.keyAt(&.{
+                .{ .t = 0, .v = 0 },
+                .{ .t = SMASH_IMPACT, .v = 1, .ease = .accel },
+                .{ .t = SMASH_IMPACT + 0.025, .v = 1.035, .ease = .decel },
+                .{ .t = SMASH_FALL, .v = 0.97 },
+            }, self.t),
+            .smash_rec => anim.keyAt(&.{
+                .{ .t = 0, .v = 0.97 },
+                .{ .t = 0.17, .v = 1 },
+                .{ .t = 0.68, .v = -0.07 },
+                .{ .t = 1, .v = 0 },
+            }, self.t / SMASH_RECOVER),
             .slam_air => mathx.smoothstep(SLAM_AIR * 0.45, SLAM_AIR, self.t),
             .slam_rec => 1.0 - mathx.smoothstep(0, SLAM_RECOVER * 0.5, self.t),
             else => 0,
@@ -532,10 +569,12 @@ fn buildBone(b: *Builder, i: usize) void {
             var k: u32 = 0;
             while (k < 9) : (k += 1) {
                 const a = rng.angle();
-                const rr = 0.24 * H * rng.range(0.7, 1.05);
+                const y = rng.range(-0.035, 0.27);
+                const u = (y - 0.12) / 0.26;
+                const rr = 0.219 * H * @sqrt(1 - u * u);
                 const s = rng.range(0.030, 0.062) * H;
                 b.addBlob(
-                    v3(mathx.cosf(a) * rr, rng.range(-0.10, 0.20) * H, mathx.sinf(a) * rr),
+                    v3(mathx.cosf(a) * rr * 1.08, y * H, mathx.sinf(a) * rr),
                     v3(s, s * rng.range(0.7, 1.2), s),
                     5,
                     5,
@@ -556,9 +595,17 @@ fn buildBone(b: *Builder, i: usize) void {
                 const s = rng.range(0.020, 0.048) * H;
                 b.addBlob(v3(mathx.cosf(a) * rr, (0.037 + 0.195 * @sqrt(1 - (rr / CAP_R) * (rr / CAP_R))) * H, mathx.sinf(a) * rr * 0.95), v3(s, s * 0.49, s), 6, 9, GILL);
             }
+        },
+        VENT => {
+            b.setMat(.skin);
+            b.addBlob(mathx.zero3, v3(0.094 * H, 0.065 * H, 0.046 * H), 10, 17, CAP_DK);
             b.setMat(.plain);
-            b.addBlob(v3(0, -0.06 * H, 0), v3(CAP_R * 0.46, 0.026 * H, CAP_R * 0.44), 9, 8, MOTE);
-            b.addBlob(v3(0, -0.07 * H, 0), v3(CAP_R * 0.24, 0.020 * H, CAP_R * 0.22), 8, 7, CORE);
+            for ([_]f32{ -1, 0, 1 }) |i_pore| {
+                const p = v3(i_pore * 0.048 * H, -0.012 * H, (0.042 - 0.008 * @abs(i_pore)) * H);
+                const h = (0.035 - 0.013 * @abs(i_pore)) * H;
+                b.addBlob(p, v3(0.015 * H, h, 0.009 * H), 7, 12, MOTE);
+                b.addBlob(mathx.addV(p, v3(0, 0, 0.007 * H)), v3(0.007 * H, h * 0.74, 0.005 * H), 6, 10, CORE);
+            }
         },
         ARML, ARMR => {
             b.setMat(.skin);
@@ -571,12 +618,21 @@ fn buildBone(b: *Builder, i: usize) void {
                 9,
                 FLESH,
             );
-            b.addBlob(v3(side * 0.075 * H, -0.37 * H, 0.02 * H), v3(0.13 * H, 0.10 * H, 0.14 * H), 8, 7, FLESH_DK);
+            art.mottled(b, v3(side * 0.075 * H, FIST_Y, FIST_Z), v3(0.13 * H, 0.10 * H, 0.126 * H), 12, 17, FLESH_DK, FLESH, 7);
+            const thumb = v3(-side * 0.031 * H, FIST_Y + 0.016 * H, 0.072 * H);
+            b.addCapsule(thumb, mathx.addV(thumb, v3(side * 0.050 * H, -0.028 * H, 0.066 * H)), 0.048 * H, 0.036 * H, 10, FLESH);
+            for ([_]f32{ -1, 0, 1 }) |knuckle| {
+                const at = v3((side * 0.075 + knuckle * 0.069) * H, FIST_Y - 0.031 * H, (0.116 - 0.021 * @abs(knuckle)) * H);
+                b.addBlob(at, v3(0.044 * H, 0.062 * H, 0.054 * H), 7, 10, FLESH_DK);
+            }
         },
         LEGL, LEGR => {
             b.setMat(.skin);
-            b.addCapsule(v3(0, 0, 0), v3(0, -0.19 * H, 0), 0.085 * H, 0.10 * H, 8, FLESH_DK);
-            b.addBlob(v3(0, -0.20 * H, 0.02 * H), v3(0.11 * H, 0.05 * H, 0.14 * H), 7, 6, FLESH_DK);
+            b.addCapsule(v3(0, 0, 0), v3(0, -0.15 * H, 0), 0.085 * H, 0.094 * H, 11, FLESH_DK);
+            b.addBlob(v3(0, -0.20 * H, 0.02 * H), v3(0.11 * H, 0.05 * H, 0.14 * H), 9, 15, FLESH_DK);
+            for ([_]f32{ -1, 0, 1 }) |toe| {
+                b.addBlob(v3(toe * 0.054 * H, -0.219 * H, (0.139 - 0.019 * @abs(toe)) * H), v3(0.037 * H, 0.031 * H, 0.049 * H), 7, 10, FLESH);
+            }
         },
         else => {},
     }
@@ -733,6 +789,46 @@ test "A DEATH IS ONE FRAME LONG, and the flakes outlive the body that threw them
     try std.testing.expect(goneAt != null);
     try std.testing.expect(atGone > 0);
     try std.testing.expectEqual(@as(usize, 0), Live.count(&g.parts));
+}
+
+test "the homunculus vents swell on the hang and the cap meets the sac at release" {
+    var g = Golem.spawn(mathx.zero3, 0, 1, 0);
+    g.state = .sac_wind;
+    g.t = 0.73 * SAC_WIND;
+    g.pose();
+    const pore = v3(0, 0.035 * H, 0);
+    const full = mathx.lenV(mathx.subV(foe.markOn(g.xf[VENT], pore), foe.markOn(g.xf[VENT], mathx.zero3)));
+    g.t = SAC_WIND;
+    g.pose();
+    const empty = mathx.lenV(mathx.subV(foe.markOn(g.xf[VENT], pore), foe.markOn(g.xf[VENT], mathx.zero3)));
+    try std.testing.expect(full > empty * 1.37);
+    try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(g.xf[CAP], v3(0, 0.16 * H, 0)), g.sacPoint())) < 0.04 * H);
+    const release = g.lobAmt();
+    g.state = .sac_throw;
+    g.t = 0;
+    try std.testing.expectApproxEqAbs(release, g.lobAmt(), 0.0001);
+}
+
+test "homunculus roots both feet and drives its fists down over the smash disc at every scale" {
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |size| {
+        var g = Golem.spawn(v3(3, 2, 1), 0.7, size, 0);
+        g.state = .smash_wind;
+        g.t = SMASH_WIND;
+        g.pose();
+        const foot = foe.markOn(g.xf[LEGL], v3(0, -0.25 * H, 0.02 * H));
+        try std.testing.expectApproxEqAbs(g.pos.y, foot.y, 0.0001);
+        const cap = foe.markOn(g.xf[CAP], mathx.zero3);
+        try std.testing.expectApproxEqAbs((CAP_Y - g.rest[BODY].y) * size, mathx.lenV(mathx.subV(cap, foe.markOn(g.xf[BODY], mathx.zero3))), 0.0001);
+        g.state = .smash_fall;
+        g.t = SMASH_IMPACT;
+        g.pose();
+        try std.testing.expect(mathx.lenV(mathx.subV(foot, foe.markOn(g.xf[LEGL], v3(0, -0.25 * H, 0.02 * H)))) < 0.0001);
+        for ([_]usize{ ARML, ARMR }, [_]f32{ 1, -1 }) |arm, side| {
+            const fist = foe.markOn(g.xf[arm], v3(side * 0.075 * H, FIST_Y, FIST_Z));
+            try std.testing.expectApproxEqAbs(g.pos.y + 0.12 * H * size, fist.y, 0.02 * H * size);
+            try std.testing.expect(mathx.distXZ(g.reachPoint(SMASH_R * 0.62), fist) < SMASH_R * size);
+        }
+    }
 }
 
 test "THE FIRST TWO BANDS COVER EACH OTHER: the smash owns its feet, the slam owns where you back off to" {
@@ -976,6 +1072,27 @@ test "A FULL STUN METER PUTS IT DOWN — the one creature that reads `vit.stunne
     corpse.vit.build(.stun, combat.ailRow(.stun).max);
     _ = corpse.update(dt, v3(0, 0, 30), 200, .{});
     try std.testing.expectEqual(State.dead, corpse.state);
+}
+
+test "a stun or sleep proc interrupts the homunculus before impact" {
+    const dt: f32 = 1.0 / 60.0;
+    for ([_]State{ .smash_fall, .slam_air }, [_]f32{ SMASH_IMPACT, SLAM_AIR }) |state, impact| {
+        for ([_]combat.Ail{ .stun, .sleep }) |ail| {
+            var g = Golem.spawn(mathx.zero3, 0, 1, 0.3);
+            g.enter(state);
+            g.t = impact - dt * 0.5;
+            if (state == .slam_air) {
+                g.lift = 0.1;
+                g.launch = v3(0, 0, 3);
+            }
+            g.vit.build(ail, combat.ailRow(ail).max);
+            try std.testing.expect(g.update(dt, v3(0, 0, 1), 200, .{}) == null);
+            try std.testing.expect(g.burst == null);
+            try std.testing.expectEqual(State.stunheavy, g.state);
+            try std.testing.expectEqual(@as(f32, 0), g.lift);
+            try std.testing.expectEqual(@as(f32, 0), g.pos.z);
+        }
+    }
 }
 
 test "A ROOT CAST INTO THE SLAM'S WIND REFUSES THE LEAP — re-asked at the launch, never carried off the spot" {

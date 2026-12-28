@@ -1251,16 +1251,17 @@ pub const retroFS =
     \\  }
     \\  // Chroma fringe: fetch R and B slightly off-axis (worn composite cable).
     \\  vec4 baseTex = sceneTap(uv);
-    \\  vec3 col;
+    \\  vec3 col = baseTex.rgb;
     \\  if (fChroma > 0.0){
     \\    // THE OFFSET SNAPS TO WHOLE BLOCKS.
     \\    float off = fChroma*0.0045;
     \\    vec2 o = vec2(off, 0.0);
     \\    if (pixStep > 0.0) o.x = floor(off/pixStep + 0.5)*pixStep;
-    \\    col.r = sceneTap(uv + o).r;
-    \\    col.g = baseTex.g;
-    \\    col.b = sceneTap(uv - o).b;
-    \\  } else { col = baseTex.rgb; }
+    \\    if (o.x != 0.0){
+    \\      col.r = sceneTap(uv + o).r;
+    \\      col.b = sceneTap(uv - o).b;
+    \\    }
+    \\  }
     \\  // Ink edges: Sobel on luminance, applied as a darkening AFTER the color crush.
     \\  float edgeF = 0.0;
     \\  if (fEdges > 0.0){

@@ -1040,6 +1040,16 @@ fn seedDialogs(m: *Map) !void {
     }
 }
 
+pub fn prepareDialogs(m: *Map) !void {
+    for (m.npcSlice()) |p| {
+        if (p.dlg != NO_DIALOG) continue;
+        loadScratch = m.*;
+        try seedDialogs(&loadScratch);
+        m.* = loadScratch;
+        return;
+    }
+}
+
 pub fn readTalk(m: *const Map, dlg: u16) ?Talk {
     const d = m.dialogAt(dlg) orelse return null;
     if (d.nnodes != 1) return null;
@@ -3043,6 +3053,7 @@ pub fn parse(text: []const u8, m: *Map, lineOut: *usize) !void {
             seenVersion = true;
         } else if (std.mem.eql(u8, rec, "name")) {
             m.setName(trim(line[colon + 1 ..]));
+            continue;
         } else if (std.mem.eql(u8, rec, "half")) {
             m.half = try nextFloat(&it);
             if (!(m.half > 0 and m.half <= MAX_DECLARED_HALF)) return ParseError.BadNumber;
@@ -3142,6 +3153,7 @@ pub fn parse(text: []const u8, m: *Map, lineOut: *usize) !void {
         } else |_| {
             return ParseError.UnknownRecord;
         }
+        if (it.next() != null) return ParseError.ExtraField;
     }
     if (!seenVersion) return ParseError.BadVersion;
     var grown = false;
@@ -3922,14 +3934,28 @@ fn parseVal(comptime T: type, tok: []const u8) !T {
 pub const DIR = "worlds";
 pub const START_MAP = DIR ++ "/01_fallen_plain" ++ EXT;
 
-var bootMap: []const u8 = START_MAP;
+var bootMap: ?[]const u8 = null;
 
 pub fn startMap() []const u8 {
-    return bootMap;
+    return bootMap orelse START_MAP;
 }
 
-pub fn setStartMap(path: []const u8) void {
+pub fn hasMapOverride() bool {
+    return bootMap != null;
+}
+
+pub fn setStartMap(path: ?[]const u8) void {
     bootMap = path;
+}
+
+test "explicit --map selects the dev shelf even for the shipped map" {
+    const was = bootMap;
+    defer setStartMap(was);
+    setStartMap(null);
+    try std.testing.expect(!hasMapOverride());
+    setStartMap(START_MAP);
+    try std.testing.expect(hasMapOverride());
+    try std.testing.expectEqualStrings(START_MAP, startMap());
 }
 
 /// A `map:` LINE OFF A SAVE FILE IS DATA, NOT A PATH WE WROTE — a hand-edited one would otherwise open anything on the disk, so a name has to sit directly in `worlds/` and end in `.world`.
@@ -4026,12 +4052,16 @@ var textBuf: [TEXT_CAP]u8 = undefined;
 var loadScratch: Map = undefined;
 
 pub fn load(path: []const u8, m: *Map, lineOut: *usize) !void {
+    try readMap(path, lineOut);
+    m.* = loadScratch;
+}
+
+fn readMap(path: []const u8, lineOut: *usize) !void {
     var f = try std.fs.cwd().openFile(path, .{});
     defer f.close();
     const n = try f.readAll(&textBuf);
     if (n == textBuf.len) return error.MapTooLarge;
     try parse(textBuf[0..n], &loadScratch, lineOut);
-    m.* = loadScratch;
 }
 
 pub fn loadOrPanic(path: []const u8, m: *Map) void {
@@ -4186,6 +4216,8 @@ pub fn save(path: []const u8, m: *const Map) !void {
         try buf.flush();
         if (try f.getEndPos() >= TEXT_CAP) return error.MapTooLarge;
     }
+    var line: usize = 0;
+    try readMap(tmp, &line);
     try std.fs.cwd().rename(tmp, path);
 }
 
@@ -5176,6 +5208,13 @@ test "a bad key or a missing field is a load error, never a default" {
     try std.testing.expectError(ParseError.UnknownKey, parse(TEST_HEAD ++ "at: pillar 0 0 0 1 avoid=solid\n", &m, &ln));
     try std.testing.expectError(ParseError.UnknownRecord, parse("version: 1\nsplat: 1 2 3\n", &m, &ln));
     try std.testing.expectError(ParseError.BadVersion, parse("version: 99\n", &m, &ln));
+    for ([_][]const u8{
+        "version: 1 extra\n",
+        "version: 1\nhalf: 40 extra\n",
+        "version: 1\nrunway: 0 0 4 4 extra\n",
+        "version: 1\nstart: 0 0 90 under=1 bogus=1\n",
+        "version: 1\nclear: 0 0 2 extra\n",
+    }) |doc| try std.testing.expectError(ParseError.ExtraField, parse(doc, &m, &ln));
 }
 
 test "A VERSION 1 HEIGHT ROW IS ONE BYTE ABOUT 64 AND IS WIDENED ON THE WAY IN — the shipped map's 88 is still 6.00 m, and a 2 writes the full range back" {
@@ -5238,7 +5277,9 @@ test "a value that only LOOKS parseable is a load error too" {
     try std.testing.expectError(ParseError.BadNumber, parse(head ++ "belt: fern -1 -1 1 1 10 0.8 1.2 field=ture\n", &m, &ln));
     try std.testing.expectError(ParseError.BadNumber, parse(head ++ "belt: fern -1 -1 1 1 10 0.8 1.2 field=yes\n", &m, &ln));
     try parse(head ++ "belt: fern -1 -1 1 1 10 0.8 1.2 field=0\n", &m, &ln);
-    try std.testing.expect(!m.scatAt(1).field);
+    try std.testing.expect(!m.scatAt(0).field);
+    try parse(head ++ "belt: fern -1 -1 1 1 10 0.8 1.2 field=1\n", &m, &ln);
+    try std.testing.expect(m.scatAt(0).field);
     try std.testing.expectError(ParseError.BadNumber, parse(head ++ "at: pillar nan 0 0 1\n", &m, &ln));
     try std.testing.expectError(ParseError.BadNumber, parse(head ++ "foe: toad 0 0 0 1 inf\n", &m, &ln));
     try std.testing.expectError(ParseError.BadNumber, parse("version: 1\nhalf: inf\n" ++ head[11..], &m, &ln));
@@ -5842,6 +5883,22 @@ test "EDITING ONE CONVERSATION LEAVES A HAND-WRITTEN TREE BESIDE IT ALONE" {
     try parse(fbs.getWritten(), &back, &bl);
     try std.testing.expectEqual(@as(u8, 3), readTalk(&back, 0).?.nrows);
     try std.testing.expect(readTalk(&back, 1) == null);
+}
+
+test "a compacted dialog that expands past the text limit leaves the previous map intact" {
+    const npc = "npc: merchant 4 2 180 1 0.2 dlg=d\n  call: " ++ "x" ** (DTEXT_CAP / 2 - 16) ++ "\n";
+    const m = try testMap(std.testing.allocator, TEST_HEAD ++ npc ++ npc ++ "dlg: d\n  node: root\n  say: Hello\n");
+    defer std.testing.allocator.destroy(m);
+    const path = DIR ++ "/test_expanded_dialog" ++ EXT;
+    defer std.fs.cwd().deleteFile(path) catch {};
+    try save(path, m);
+    var t = readTalk(m, 0).?;
+    t.setLine("y" ** 80);
+    try writeTalk(m, 0, &t);
+    try std.testing.expectError(error.TextFull, save(path, m));
+    var line: usize = 0;
+    try load(path, m, &line);
+    try std.testing.expectEqualStrings("Hello", readTalk(m, 0).?.line());
 }
 
 test "RE-SAYING A GREETING DOES NOT FILL THE TEXT ARENA — the editor commits over and over" {

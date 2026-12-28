@@ -115,10 +115,15 @@ pub fn SpringBank(comptime CH: usize) type {
         const Self = @This();
         s: [CH]Spring = [_]Spring{.{}} ** CH,
 
-        pub fn chase(self: *Self, target: *[CH]f32, stiff: f32, zeta: f32, falloff: f32, dt: f32) void {
+        pub fn chase(self: *Self, target: *[CH]f32, stiff: f32, zeta: f32, comptime falloff: f32, dt: f32) void {
+            const weights = comptime blk: {
+                @setEvalBranchQuota(10000);
+                var out: [CH]f32 = undefined;
+                for (&out, 0..) |*w, i| w.* = std.math.pow(f32, falloff, @floatFromInt(i));
+                break :blk out;
+            };
             for (&self.s, 0..) |*sp, i| {
-                const k = stiff * std.math.pow(f32, falloff, @floatFromInt(i));
-                target[i] = sp.step(target[i], k, zeta, dt);
+                target[i] = sp.step(target[i], stiff * weights[i], zeta, dt);
             }
         }
         pub fn seat(self: *Self, at: [CH]f32) void {
@@ -174,6 +179,25 @@ test "A SPRING ARRIVES, OVERSHOOTS AND SETTLES — the weight law, as a type rat
     h.set(0);
     _ = h.step(100, 900, 0.5, 0.5);
     try std.testing.expect(std.math.isFinite(h.v) and @abs(h.v) < 1000);
+}
+
+test "spring bank falloff matches runtime powers through a change of stiffness and direction" {
+    const n = 20;
+    inline for ([_]f32{ 0.78, 0.945, 0.98, 1.0 }) |falloff| {
+        var bank = SpringBank(n){};
+        var reference = [_]Spring{.{}} ** n;
+        for ([_]f32{ 1.0 / 60.0, 1.0 / 144.0, 1.0 / 30.0, 0.1, 1.0 / 60.0 }, 0..) |dt, frame| {
+            const stiff: f32 = if (frame < 2) 6500 else 1800;
+            const goal: f32 = if (frame < 2) 90 else -30;
+            var target = [_]f32{goal} ** n;
+            bank.chase(&target, stiff, 0.74, falloff, dt);
+            for (&reference, 0..) |*sp, i| {
+                const k = stiff * std.math.pow(f32, falloff, @floatFromInt(i));
+                try std.testing.expectEqual(sp.step(goal, k, 0.74, dt), target[i]);
+                try std.testing.expectEqual(sp.vel, bank.s[i].vel);
+            }
+        }
+    }
 }
 
 test "THE CHAIN LAGS OUTWARD — the tip arrives after the root, without anyone authoring the stagger" {

@@ -148,16 +148,18 @@ fn classify(sensed: f32, homeGap: f32, scale: f32, rakeReady: bool, rooted: bool
 
 pub const Model = struct {
     bone: [N]rl.Mesh,
+    ribs: [2]rl.Mesh,
     mat: rl.Material,
 
     pub fn init(shader: rl.Shader) Model {
-        return .{ .bone = buildBones(), .mat = gfx.material(shader, "cinder wake") };
+        return .{ .bone = buildBones(), .ribs = .{ ribMesh(-1), ribMesh(1) }, .mat = gfx.material(shader, "cinder wake") };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
     }
     pub fn draw(self: *const Model, c: *const Cinder) void {
         for (0..HELD) |i| rl.drawMesh(self.bone[i], self.mat, c.xf[i]);
+        for (self.ribs, c.ribs) |mesh, xf| rl.drawMesh(mesh, self.mat, xf);
     }
 };
 
@@ -213,6 +215,7 @@ pub const Cinder = struct {
     aiRng: mathx.Rng = mathx.Rng.init(2),
 
     xf: [N]rl.Matrix = undefined,
+    ribs: [2]rl.Matrix = undefined,
     rest: [N]rl.Vector3 = REST,
 
     pub fn spawn(home: rl.Vector3, faceYaw: f32, scale: f32, seed: f32) Cinder {
@@ -476,7 +479,7 @@ pub const Cinder = struct {
         const leanX = PELVIS_SHARE * bodyPitch;
         const waist = (1.0 - PELVIS_SHARE) * bodyPitch;
         const lumber = 3.6 * mathx.sinf(std.math.tau * self.phase) * m;
-        const bellows = mathx.sinf(self.elapsed * 0.9 + self.seed * 6.28) * (1.0 - m);
+        const bellows = mathx.sinf(self.elapsed * 0.9 + self.seed * 6.28) * (1.0 - m) * (1 - dk);
 
         var wx: [N]rl.Matrix = undefined;
         const collapse = lerpF(hipY, 0.22 * H, dk);
@@ -492,11 +495,14 @@ pub const Cinder = struct {
         if (!dead) {
             heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
-            heromod.deadLegs(&wx, self.rest, dk);
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink, self.facing, dk);
         }
         self.poseUpper(&wx, waist, rake, stun, dk, pel.prot, lumber, bellows);
         wx[HELD] = wx[WRR];
         heromod.deflectUpper(&wx, self.deflect.spring.v, self.facing, false);
+        const heat = (1 - dk) * (5 + 4 * bellows + 18 * self.motion.load - 6 * self.motion.drive + 9 * stun);
+        for (&self.ribs, [_]f32{ -1, 1 }) |*rib, side|
+            rib.* = mathx.placeAt(ribHinge(side), ry(side * heat), wx[CHEST]);
         self.xf = wx;
     }
 
@@ -510,7 +516,7 @@ pub const Cinder = struct {
         setLocal(wx, SPINE, rest, mul3(rx(waist * 0.42 + nod), ry(-0.32 * prot + 6.0 * self.motion.body), rz(wonk * 0.5 - 0.3 * lumber)));
         setLocal(wx, CHEST, rest, mul3(rx(waist * 0.58 + nod * 0.6 + 1.0 * bellows), ry(-0.48 * prot + 8.0 * self.motion.body), rz(-wonk * 0.3 - 0.2 * lumber)));
         setLocal(wx, NECK, rest, rx(-10.0 * rake + 7.0 * dk - 5.0 * stun));
-        setLocal(wx, SKULL, rest, mul3(rx(-18.0 * rake + 14.0 * dk - 22.0 * stun + 2.5 * bellows), ry(-0.4 * prot + 7 * art.glance(self.elapsed * 0.78, self.seed) * (1 - dk)), rz(wonk + 2 * bellows)));
+        setLocal(wx, SKULL, rest, mul3(rx(-18.0 * rake + 14.0 * dk - 22.0 * stun + 2.5 * bellows), ry(-0.4 * prot + 7 * art.glance(self.elapsed * 0.78, self.seed) * (1 - dk)), rz(wonk + 2 * bellows + 1.9 * lumber - 5.0 * rake)));
 
         const armStun = -44.0 * stun;
         const swing = -12.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -743,43 +749,54 @@ fn lumbarMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
     b.addCapsule(v3(0, -0.035 * H, 0), v3(0, 0.078 * H, 0), 0.070 * H, 0.082 * H, 9, CRUST);
-    b.addBlob(v3(0, 0.030 * H, -0.020 * H), v3(0.058 * H, 0.046 * H, 0.040 * H), 7, 5, CHAR);
+    b.addBlob(v3(0, 0.030 * H, -0.020 * H), v3(0.072 * H, 0.063 * H, 0.057 * H), 10, 14, CHAR);
     b.setMat(.plain);
-    seamStripe(&b, v3(0.006 * H, 0.004 * H, 0.066 * H), v3(-0.010 * H, 0.070 * H, 0.070 * H), 0.008 * H, SEAM);
+    const split = v3(-0.013 * H, 0.046 * H, 0.078 * H);
+    seamStripe(&b, v3(0.008 * H, -0.015 * H, 0.073 * H), split, 0.005 * H, SEAM);
+    seamStripe(&b, split, v3(0.014 * H, 0.091 * H, 0.079 * H), 0.004 * H, SEAM);
+    seamStripe(&b, split, v3(-0.047 * H, 0.071 * H, 0.065 * H), 0.003 * H, SEAM_DK);
+    for ([_]f32{ -1, 1 }) |side| {
+        const shoulder = v3(side * 0.056 * H, (0.071 + side * 0.009) * H, 0.054 * H);
+        b.addCapsule(shoulder, v3(side * 0.026 * H, 0.015 * H, 0.058 * H), 0.017 * H, 0.014 * H, 10, CHAR);
+    }
+    return b.toMesh();
+}
+
+fn ribHinge(side: f32) rl.Vector3 {
+    return v3(side * 0.094 * H, 0.041 * H, 0.04 * H);
+}
+
+fn ribMesh(side: f32) rl.Mesh {
+    var b = Builder.figure();
+    const hinge = ribHinge(side);
+    b.setMat(.skin);
+    for (0..4) |j| {
+        const u: f32 = @floatFromInt(j);
+        const y = (0.034 - 0.022 * u) * H;
+        const root = v3(-side * 0.009 * H, y - 0.009 * H, -0.005 * H);
+        const bend = v3(-side * 0.037 * H, y + 0.006 * H, (0.044 - 0.002 * u) * H);
+        const end = v3(-side * (0.08 - 0.003 * u) * H, y, (0.057 - 0.003 * (u - 1) * (u - 1)) * H);
+        b.addCapsule(root, bend, 0.015 * H, 0.012 * H, 9, CRUST_LT);
+        b.addCapsule(bend, end, 0.012 * H, 0.008 * H, 9, CHAR);
+        const edge = v3(0, -0.007 * H, 0.006 * H);
+        seamStripe(&b, mathx.addV(end, edge), mathx.addV(bend, edge), 0.003 * H, SEAM);
+    }
+    b.addCapsule(v3(0, -0.033 * H, 0), v3(-0.2 * hinge.x, 0.034 * H, 0), 0.016 * H, 0.019 * H, 8, CHAR);
     return b.toMesh();
 }
 
 fn chestMesh() rl.Mesh {
     var b = Builder.figure();
-    var rng = mathx.Rng.init(0x0C1D);
     b.setMat(.skin);
     inline for (.{ -1.0, 1.0 }) |side| {
         b.addCapsule(v3(side * 0.042 * H, 0.058 * H, 0), v3(side * SHOULDER_HALF * H, 0.058 * H, 0), 0.042 * H, 0.034 * H, 12, CRUST);
     }
     art.mottled(&b, v3(0, 0.040 * H, 0), v3(0.108 * H, 0.086 * H, 0.088 * H), 12, 18, CHAR, CRUST_LT, 9);
-    for ([_]f32{ -1, 1 }) |s| {
-        for (0..4) |j| {
-            const u = @as(f32, @floatFromInt(j));
-            const y = (0.077 - 0.021 * u) * H;
-            const z = (0.081 - 0.002 * (u - 2) * (u - 2)) * H;
-            const joint = v3(s * 0.055 * H, y + 0.010 * H, z);
-            seamStripe(&b, v3(s * 0.018 * H, y, z + 0.007 * H), joint, 0.004 * H, SEAM);
-            seamStripe(&b, joint, v3(s * 0.094 * H, y - 0.009 * H, z * 0.58), 0.003 * H, SEAM_DK);
-            b.addCapsule(v3(s * 0.031 * H, y - 0.013 * H, z), v3(s * 0.093 * H, y - 0.004 * H, z * 0.59), 0.010 * H, 0.013 * H, 7, CHAR);
-        }
-    }
     b.addBlob(v3(0, -0.006 * H, 0.010 * H), v3(0.096 * H, 0.054 * H, 0.080 * H), 9, 6, CRUST_LT);
     b.addBlob(v3(0, 0.086 * H, -0.008 * H), v3(0.092 * H, 0.036 * H, 0.080 * H), 8, 6, CHAR);
     b.setMat(.plain);
-    b.addBlob(v3(0, 0.024 * H, 0.062 * H), v3(0.050 * H, 0.048 * H, 0.024 * H), 7, 6, SEAM);
-    b.addBlob(v3(0, 0.024 * H, 0.070 * H), v3(0.030 * H, 0.030 * H, 0.016 * H), 6, 5, EYE);
-    b.setMat(.skin);
-    var i: u32 = 0;
-    while (i < 4) : (i += 1) {
-        const y = 0.006 * H + @as(f32, @floatFromInt(i)) * 0.022 * H;
-        const w = 0.010 * H + rng.range(0, 0.004) * H;
-        b.addCapsule(v3(-0.052 * H, y, 0.060 * H), v3(0.052 * H, y + rng.range(-0.004, 0.004) * H, 0.058 * H), w, w, 5, CHAR);
-    }
+    b.addBlob(v3(0, 0.039 * H, 0.074 * H), v3(0.050 * H, 0.048 * H, 0.024 * H), 9, 13, SEAM);
+    b.addBlob(v3(0, 0.039 * H, 0.085 * H), v3(0.018 * H, 0.032 * H, 0.016 * H), 8, 10, EYE);
     return b.toMesh();
 }
 
@@ -793,7 +810,15 @@ fn neckMesh() rl.Mesh {
 fn skullMesh() rl.Mesh {
     var b = Builder.figure();
     b.setMat(.skin);
-    b.addBlob(v3(0, 0.020 * H, 0.002 * H), v3(0.048 * H, 0.052 * H, 0.052 * H), 9, 7, CRUST);
+    art.mottled(&b, v3(0, 0.020 * H, 0.002 * H), v3(0.048 * H, 0.052 * H, 0.052 * H), 11, 17, CHAR, CRUST_LT, 8);
+    for ([_]f32{ -1, 1 }) |s| {
+        const temple = v3(s * 0.037 * H, 0.036 * H, 0.032 * H);
+        const cheek = v3(s * 0.035 * H, 0.005 * H, 0.042 * H);
+        b.addCapsule(v3(s * 0.005 * H, 0.028 * H, 0.050 * H), temple, 0.007 * H, 0.010 * H, 8, CHAR);
+        b.addCapsule(cheek, v3(s * 0.022 * H, -0.026 * H, 0.044 * H), 0.012 * H, 0.008 * H, 9, CRUST_LT);
+        seamStripe(&b, temple, cheek, 0.004 * H, SEAM);
+        art.plume(&b, temple, v3(s * 0.059 * H, 0.057 * H, -0.012 * H), v3(s * 0.042 * H, (0.099 + s * 0.014) * H, -0.064 * H), v3(0, 0.021 * H, 0.009 * H), CHAR, CRUST_LT);
+    }
     b.addBlob(v3(0, -0.010 * H, 0.020 * H), v3(0.034 * H, 0.026 * H, 0.034 * H), 7, 5, CHAR);
     b.setMat(.plain);
     b.addBlob(v3(0.019 * H, 0.024 * H, 0.042 * H), v3(0.012 * H, 0.011 * H, 0.008 * H), 5, 5, EYE);
@@ -883,6 +908,19 @@ fn clawMesh(side: f32) rl.Mesh {
     return b.toMesh();
 }
 
+
+test "the cinder ribs open around a fixed hinge as the rake loads" {
+    var c = Cinder.spawn(mathx.zero3, 0, 1, 0.4);
+    const rest = c.ribs;
+    c.motion.load = 1;
+    c.pose();
+    for ([_]f32{ -1, 1 }, 0..) |s, i| {
+        const p = v3(-s * 0.077 * H, 0.012 * H, 0.057 * H);
+        const pivot = foe.markOn(c.xf[CHEST], ribHinge(s));
+        try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(c.ribs[i], mathx.zero3), pivot)) < 0.0001);
+        try std.testing.expect(s * (foe.markOn(c.ribs[i], p).x - foe.markOn(rest[i], p).x) > 0.035);
+    }
+}
 
 test "THE TRAIL IS LAID BY TRAVEL, NOT BY THE CLOCK — a standing wake burns no ground" {
     var c = Cinder.spawn(mathx.zero3, 0, 1.0, 0.3);

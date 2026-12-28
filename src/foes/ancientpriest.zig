@@ -3,6 +3,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
 const mathx = @import("../core/mathx.zig");
+const anim = @import("../core/anim.zig");
 const combat = @import("../play/combat.zig");
 const heromod = @import("../play/hero.zig");
 const foe = @import("foe.zig");
@@ -154,6 +155,7 @@ const GRAVE_DUST = foe.DUST;
 
 pub const Model = struct {
     bone: [N]rl.Mesh,
+    jaw: rl.Mesh,
     mat: rl.Material,
 
     pub fn init(shader: rl.Shader) Model {
@@ -175,15 +177,16 @@ pub const Model = struct {
         bone[WRL] = handMesh();
         bone[SHR] = upperArmMesh();
         bone[ELR] = forearmMesh();
-        bone[WRR] = handMesh();
+        bone[WRR] = art.staffPalm(H, GRIP, HIDE);
         bone[STAFF] = staffMesh();
-        return .{ .bone = bone, .mat = mat };
+        return .{ .bone = bone, .jaw = jawMesh(), .mat = mat };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
     }
     pub fn draw(self: *const Model, p: *const Ancient) void {
         for (0..N) |i| rl.drawMesh(self.bone[i], self.mat, p.xf[i]);
+        rl.drawMesh(self.jaw, self.mat, p.jawXf);
     }
 };
 
@@ -244,11 +247,15 @@ const BREATH_OUT = Posture{
 /// How far the muzzle stands off the skull joint, and the breath leaves from THERE — measured off the mesh, never a height above the feet (the ogre's club law).
 const MUZZLE_OUT: f32 = 0.135 * H;
 const MUZZLE_DROP: f32 = 0.030 * H;
+const HINGE = v3(0, -0.003 * H, 0.027 * H);
+const CHIN = v3(0, MUZZLE_DROP - 0.018 * H, MUZZLE_OUT * 0.92);
+const LIP = v3(0, MUZZLE_DROP - 0.011 * H, MUZZLE_OUT * 0.96);
 
 const STAFF_UP = 0.72 * H;
 const STAFF_DOWN = 0.44 * H;
 const FIST_Y = foe.FIST_YF * H;
 const FIST_Z = foe.FIST_ZF * H;
+const GRIP = v3(0, FIST_Y, FIST_Z);
 
 pub const Ancient = struct {
     pos: rl.Vector3 = mathx.zero3,
@@ -306,6 +313,8 @@ pub const Ancient = struct {
     fxRng: mathx.Rng = mathx.Rng.init(1),
 
     xf: [N]rl.Matrix = undefined,
+    jawXf: rl.Matrix = undefined,
+    jaw: anim.Spring = .{},
     rest: [N]rl.Vector3 = undefined,
 
     pub fn spawn(home: rl.Vector3, faceYaw: f32, scale: f32, seed: f32) Ancient {
@@ -371,7 +380,7 @@ pub const Ancient = struct {
 
         /// The muzzle in the skull's own frame, so it rides the pose. The cone is measured off this and `facing`, never guessed from a height.
     pub fn muzzleWorld(self: *const Ancient) rl.Vector3 {
-        return foe.markOn(self.xf[SKULL], v3(0, MUZZLE_DROP, MUZZLE_OUT));
+        return mathx.lerpV(foe.markOn(self.xf[SKULL], LIP), foe.markOn(self.jawXf, CHIN), 0.5);
     }
     pub fn staffSeg(self: *const Ancient) [2]rl.Vector3 {
         return .{
@@ -520,6 +529,7 @@ pub const Ancient = struct {
             },
         }
 
+        _ = self.jaw.step(self.jawTarget(), 510, 0.61, dt);
         heromod.advanceGait(&self.phase, &self.moving, &self.fwdB, &self.latB, &self.speedS, dt, movedDist / self.scale, moveSpeed, moveYaw, self.facing);
         self.pose();
         self.tryHit(blade);
@@ -621,6 +631,7 @@ pub const Ancient = struct {
         const k = mathx.clampF(u, 0, 1);
         self.t = k * BREATH_WIND;
         self.pose_ = Posture.lerp(CARRY, BREATH_GATHER, mathx.smoothstep(0, 0.9, k));
+        self.jaw.set(self.jawTarget());
         self.pose();
     }
 
@@ -683,6 +694,19 @@ pub const Ancient = struct {
         return foe.stunShape(self, foe.stunCurve);
     }
 
+    fn jawTarget(self: *const Ancient) f32 {
+        return switch (self.state) {
+            .breath_wind => anim.keyAt(&.{
+                .{ .t = 0, .v = 0 }, .{ .t = 0.48, .v = 9 }, .{ .t = 0.82, .v = 27, .ease = .accel },
+                .{ .t = 1, .v = 27, .ease = .hold },
+            }, self.t / BREATH_WIND),
+            .breath_pour => 27 + 3 * mathx.sinf(self.t * 17),
+            .stunheavy => 11,
+            .dead => 7,
+            else => 0,
+        };
+    }
+
     pub fn pose(self: *Ancient) void {
         if (!foe.posed(self)) return;
         const fs = foe.rigScale(self.scale, self.fade);
@@ -706,14 +730,17 @@ pub const Ancient = struct {
             .pelvY = pelvY,
             .lift = sink,
         }, facingDeg, self.pos);
-        if (!dead) {
+        if (dead) {
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink, self.facing, dk);
+        } else {
             heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         }
-        self.poseUpper(&wx, dk, stun, dead, pel.prot);
+        self.poseUpper(&wx, dk, stun, pel.prot);
         self.xf = wx;
+        self.jawXf = mul(mul3(tr(0, -HINGE.y, -HINGE.z), rx(self.jaw.v), tr(0, HINGE.y, HINGE.z)), wx[SKULL]);
     }
 
-    fn poseUpper(self: *Ancient, wx: *[N]rl.Matrix, dk: f32, stun: f32, dead: bool, prot: f32) void {
+    fn poseUpper(self: *Ancient, wx: *[N]rl.Matrix, dk: f32, stun: f32, prot: f32) void {
         const rest = self.rest;
         const twoPi = std.math.tau;
         const m = self.moving * (1.0 - dk);
@@ -729,9 +756,8 @@ pub const Ancient = struct {
         setLocal(wx, SPINE, rest, mul3(rx(lean * 0.45 + nod + 0.7 * swy), ry(-0.35 * prot + p.twist * 0.4), rz(wonk * 0.5 + swy)));
         setLocal(wx, CHEST, rest, mul3(rx(lean * 0.55 + nod * 0.6 + 0.5 * swyLag), ry(-0.5 * prot + p.twist * 0.6), rz(-wonk * 0.3 - 0.7 * swyLag)));
         setLocal(wx, NECK, rest, rx(p.headPitch * 0.55 + 9.0 * dk - 7.0 * stun));
-        setLocal(wx, SKULL, rest, mul3(rx(p.headPitch * 0.45 + 16.0 * dk - 26.0 * stun), ry(p.headYaw - 0.5 * prot + 9.0 * art.glance(self.elapsed * 0.50, self.seed) * (1 - dk)), rz(wonk - 1.2 * swyLag)));
+        setLocal(wx, SKULL, rest, mul3(rx(p.headPitch * 0.45 + 16.0 * dk - 26.0 * stun), ry(p.headYaw - 0.5 * prot + 9.0 * art.glance(self.elapsed * 0.50, self.seed) * (1 - dk)), rz(wonk - 1.2 * swyLag - 5.2 * art.glance(self.elapsed * 0.50 - 0.18, self.seed) * (1 - dk))));
 
-        if (dead) heromod.deadLegs(wx, rest, dk);
 
         const armStun = -62.0 * stun;
         const swing = -9.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -747,7 +773,11 @@ pub const Ancient = struct {
         setLocal(wx, SHR, rest, mul3(rx(-staffSh), ry(0), rz(-p.staffAbd - wonk * 0.4)));
         setLocal(wx, ELR, rest, rx(-staffEl));
         setLocal(wx, WRR, rest, rz(4.0));
-        setLocal(wx, STAFF, rest, heromod.staffFit(p.staffTilt - staffSh - staffEl));
+        setLocal(wx, STAFF, rest, mul3(tr(0, -FIST_Y, -FIST_Z), heromod.staffFit(p.staffTilt - staffSh - staffEl), tr(0, FIST_Y, FIST_Z)));
+        if (dk > 0) {
+            const floor = self.pos.y + foe.rigSink(foe.SINK_HUMANOID, self.scale, self.fade);
+            wx[STAFF] = foe.restOnFloor(wx[STAFF], GRIP, staffAt(FIST_Y - STAFF_DOWN), floor + 0.017 * H * self.scale);
+        }
     }
 };
 
@@ -870,7 +900,7 @@ fn chestMesh() rl.Mesh {
             b.addBlob(mathx.addV(foot, v3(side * x * 0.011 * H, -0.052 * H, 0.008 * H)), v3(0.008 * H, 0.013 * H, 0.006 * H), 5, 8, GOLD_DK);
         }
     }
-    b.addCapsule(v3(0, -0.006 * H, 0), v3(0, 0.062 * H, 0), 0.062 * H, 0.070 * H, 10, LINEN);
+    b.addBlob(v3(0, 0.022 * H, 0), v3(0.072 * H, 0.063 * H, 0.060 * H), 9, 16, LINEN);
     b.addBlob(v3(0, 0.030 * H, 0.020 * H), v3(0.058 * H, 0.040 * H, 0.034 * H), 5, 8, LINEN_LT);
     var i: u32 = 0;
     while (i < 4) : (i += 1) {
@@ -910,34 +940,37 @@ fn jackalMesh() rl.Mesh {
     b.addBlob(v3(0, -0.004 * H, 0.030 * H), v3(0.024 * H, 0.022 * H, 0.030 * H), 5, 8, HIDE_LT);
     b.addCapsule(v3(0, MUZZLE_DROP * 0.4, 0.030 * H), v3(0, MUZZLE_DROP, MUZZLE_OUT), 0.020 * H, 0.013 * H, 8, HIDE);
     b.addBlob(v3(0, MUZZLE_DROP, MUZZLE_OUT), v3(0.013 * H, 0.011 * H, 0.010 * H), 4, 7, rgba(16, 15, 14, 255));
-    b.addCapsule(v3(0, MUZZLE_DROP * 0.3 - 0.012 * H, 0.030 * H), v3(0, MUZZLE_DROP - 0.016 * H, MUZZLE_OUT * 0.92), 0.013 * H, 0.008 * H, 6, HIDE_LT);
-    var i: u32 = 0;
-    while (i < 5) : (i += 1) {
-        const u = 0.30 + 0.16 * @as(f32, @floatFromInt(i));
-        b.addBlob(
-            v3(0.010 * H, MUZZLE_DROP * 0.5 - 0.008 * H, MUZZLE_OUT * u),
-            v3(0.0035 * H, 0.006 * H * rng.range(0.7, 1.3), 0.0035 * H),
-            3,
-            5,
-            BONE,
-        );
-        b.addBlob(
-            v3(-0.010 * H, MUZZLE_DROP * 0.5 - 0.008 * H, MUZZLE_OUT * u),
-            v3(0.0035 * H, 0.006 * H * rng.range(0.7, 1.3), 0.0035 * H),
-            3,
-            5,
-            BONE,
-        );
+    for ([_]f32{ -1, 1 }) |side| {
+        b.addBlob(v3(side * 0.019 * H, 0.004 * H, 0.028 * H), v3(0.015 * H, 0.020 * H, 0.027 * H), 7, 11, HIDE);
+        b.addBlob(v3(side * 0.007 * H, MUZZLE_DROP + 0.003 * H, MUZZLE_OUT + 0.007 * H), v3(0.003 * H, 0.002 * H, 0.002 * H), 4, 7, rgba(3, 3, 4, 255));
+        for (0..5) |i| {
+            const t = 0.18 + 0.18 * @as(f32, @floatFromInt(i));
+            const center = mathx.lerpV(v3(0, MUZZLE_DROP * 0.4, 0.030 * H), v3(0, MUZZLE_DROP, MUZZLE_OUT), t);
+            const root = mathx.addV(center, v3(side * 0.010 * H, -(0.012 - 0.005 * t) * H, 0));
+            const span = if (i == 4) 0.016 * H else rng.range(0.007, 0.011) * H;
+            b.addCapsule(root, mathx.addV(root, v3(0, -span, -0.003 * H)), 0.004 * H, 0.0014 * H, 6, BONE);
+        }
     }
     inline for (.{ 1.0, -1.0 }, .{ 1.0, 0.82 }) |side, tall| {
         const base = v3(side * 0.022 * H, 0.032 * H, -0.010 * H);
         const tip = v3(side * (0.034 * H + 0.010 * H * tall), 0.032 * H + 0.098 * H * tall, -0.030 * H);
         b.addCapsule(base, tip, 0.014 * H, 0.005 * H, 6, HIDE);
-        b.addBlob(mathx.lerpV(base, tip, 0.55), v3(0.016 * H, 0.030 * H * tall, 0.005 * H), 4, 7, HIDE_LT);
+        art.plume(&b, base, v3(side * 0.054 * H, 0.076 * H * tall, 0.013 * H), tip, v3(0.020 * H, 0, 0.003 * H), HIDE_LT, GOLD_DK);
+        const temple = v3(side * 0.028 * H, 0.021 * H, 0.006 * H);
+        b.addCapsule(v3(0, 0.025 * H, 0.032 * H), temple, 0.004 * H, 0.006 * H, 8, GOLD);
+        art.plume(&b, temple, v3(side * 0.061 * H, -0.022 * H, 0.012 * H), v3(side * 0.048 * H, -0.092 * H * tall, 0.002 * H), v3(0.018 * H, 0, 0.003 * H), GOLD_DK, GOLD);
         b.addBlob(tip, v3(0.006 * H, 0.007 * H, 0.006 * H), 3, 5, HIDE);
     }
     b.addBlob(v3(0.024 * H, 0.014 * H, 0.020 * H), v3(0.008 * H, 0.007 * H, 0.006 * H), 3, 6, EYE);
     b.addBlob(v3(-0.024 * H, 0.014 * H, 0.020 * H), v3(0.008 * H, 0.007 * H, 0.006 * H), 3, 6, EYE);
+    return b.toMesh();
+}
+
+fn jawMesh() rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.hide);
+    b.addCapsule(HINGE, CHIN, 0.014 * H, 0.008 * H, 10, HIDE_LT);
+    b.addCapsule(mathx.addV(HINGE, v3(0, 0.01 * H, 0)), mathx.addV(CHIN, v3(0, 0.006 * H, -0.008 * H)), 0.010 * H, 0.006 * H, 8, rgba(12, 33, 44, 255));
     return b.toMesh();
 }
 
@@ -995,32 +1028,30 @@ fn handMesh() rl.Mesh {
     return b.toMesh();
 }
 
-const STAFF_SEGS = 7;
+fn staffAt(y: f32) rl.Vector3 {
+    const u = (y - FIST_Y) / (if (y > FIST_Y) @as(f32, STAFF_UP) else -STAFF_DOWN);
+    return v3(0.009 * H * @sin(std.math.pi * u) * u, y, FIST_Z);
+}
 
 fn staffMesh() rl.Mesh {
     var b = Builder.figure();
-    var rng = mathx.Rng.init(0xA90B);
+    art.curledFingers(&b, H, GRIP, HIDE, HIDE_LT);
     b.setMat(.wood);
     const lo = FIST_Y - STAFF_DOWN;
     const hi = FIST_Y + STAFF_UP;
-    var i: u32 = 0;
-    while (i < STAFF_SEGS) : (i += 1) {
-        const a = @as(f32, @floatFromInt(i)) / STAFF_SEGS;
-        const c = @as(f32, @floatFromInt(i + 1)) / STAFF_SEGS;
-        const bow = 0.010 * H;
-        b.addCapsule(
-            v3(mathx.sinf(a * 2.4) * bow, lerpF(lo, hi, a), FIST_Z + rng.signed() * 0.002 * H),
-            v3(mathx.sinf(c * 2.4) * bow, lerpF(lo, hi, c), FIST_Z + rng.signed() * 0.002 * H),
-            0.0105 * H,
-            0.0098 * H,
-            6,
-            rgba(52, 42, 32, 255),
-        );
+    for ([_]f32{ lo, hi }) |end| {
+        var prev = GRIP;
+        for (1..6) |i| {
+            const y = lerpF(FIST_Y, end, @as(f32, @floatFromInt(i)) / 5);
+            const next = staffAt(y);
+            b.addCapsule(prev, next, 0.0105 * H, 0.0098 * H, 9, rgba(52, 42, 32, 255));
+            prev = next;
+        }
     }
     b.setMat(.gilt);
     inline for (.{ 0.22, 0.48, 0.74 }) |u| {
         const y = lerpF(lo, hi, u);
-        b.addCapsule(v3(0, y - 0.006 * H, FIST_Z), v3(0, y + 0.006 * H, FIST_Z), 0.0135 * H, 0.0135 * H, 7, GOLD_DK);
+        b.addCapsule(staffAt(y - 0.006 * H), staffAt(y + 0.006 * H), 0.0135 * H, 0.0135 * H, 9, GOLD_DK);
     }
     const top = hi;
     b.addBlob(v3(0, top - 0.010 * H, FIST_Z), v3(0.020 * H, 0.018 * H, 0.014 * H), 4, 7, GOLD);
@@ -1182,6 +1213,27 @@ test "THE MUZZLE IS WHERE THE BREATH LEAVES FROM — off the pose, never off a h
     try std.testing.expect(mathx.distXZ(p.pos, level) > 0.15);
 }
 
+test "the jackal opens its jaw for the breath, keeping the hinge seated and the frost between the lips" {
+    for ([_]f32{ 30, 60, 144 }) |hz| {
+        var p = Ancient.spawn(mathx.zero3, 0, 1, 0.3);
+        p.debugBreath();
+        var pouring: usize = 0;
+        while (p.t < BREATH_RECOVER * 0.8 or p.state != .recover) {
+            _ = p.update(1 / hz, v3(0, 0, 3), 200, .{});
+            try std.testing.expect(p.elapsed < 4);
+            try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(p.jawXf, HINGE), foe.markOn(p.xf[SKULL], HINGE))) < 1e-4);
+            if (p.breathing()) {
+                const top = foe.markOn(p.xf[SKULL], LIP);
+                const bottom = foe.markOn(p.jawXf, CHIN);
+                try std.testing.expect(mathx.lenV(mathx.subV(top, bottom)) > 0.035 * H * p.scale);
+                try std.testing.expect(mathx.lenV(mathx.subV(p.muzzleWorld(), top)) > 0.017 * H * p.scale);
+                pouring += 1;
+            }
+        }
+        try std.testing.expect(pouring > 18 and @abs(p.jaw.v) < 0.1);
+    }
+}
+
 test "A LANDED BLOW DROPS THE RITUAL — poise under the hero's lightest swing" {
     var p = Ancient.spawn(mathx.zero3, 0, 1.0, 0.3);
     p.debugRaise();
@@ -1243,4 +1295,14 @@ test "AN ELBOW BENDS ONE WAY — every posture's flex is FORWARD, or the priest 
         try std.testing.expect(r.p.freeEl >= 0);
     }
     std.debug.print("\n", .{});
+}
+
+test "the staff turns in the palm throughout the priest's cast" {
+    var p = Ancient.spawn(mathx.zero3, 0.7, 1.35, 0.3);
+    for (0..360) |_| {
+        _ = p.update(1.0 / 60.0, v3(3, 0, 5), 400, .{});
+        const palm = foe.markOn(p.xf[WRR], GRIP);
+        const wood = foe.markOn(p.xf[STAFF], staffAt(FIST_Y));
+        try std.testing.expect(mathx.lenV(mathx.subV(palm, wood)) < 0.0001);
+    }
 }

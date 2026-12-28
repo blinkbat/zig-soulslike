@@ -170,7 +170,7 @@ const SPELL_COLS = [_]Col{
     .{ .name = "fp", .hi = 60, .step = 1, .tip = "Focus the cast bills" },
     .{ .name = "reach", .hi = 80, .step = 0.5, .tip = "Metres it carries. 0 on the two that have no reach of their own" },
     .{ .name = "dmg", .hi = 200, .step = 1, .tip = "Physical damage on the blow" },
-    .{ .name = "poise", .hi = 120, .step = 1, .tip = "What it takes off a body's flinch pool" },
+    .{ .name = "poise", .hi = 120, .step = 1, .tip = "Hit poise. Foe flinch uses damage taken" },
     .{ .name = "stance", .hi = 160, .step = 1, .tip = "What it takes off a guard" },
     .{ .name = "fire", .hi = 120, .step = 0.5 },
     .{ .name = "cold", .hi = 120, .step = 0.5 },
@@ -394,7 +394,7 @@ fn hitSet(h: *combat.Hit, i: usize, v: f32) void {
 
 const ARM_COLS = [_]Col{
     .{ .name = "dmg", .hi = 4, .step = 0.02, .tip = "Multiplier on the bare stroke's damage - the straight sword is 1 on every dial" },
-    .{ .name = "poise", .hi = 4, .step = 0.02, .tip = "Multiplier on what the stroke takes off a body's flinch pool" },
+    .{ .name = "poise", .hi = 4, .step = 0.02, .tip = "Poise multiplier. Foe flinch uses damage taken" },
     // A DIVISOR: at 0 the swing billed its stamina and ended on its first frame, and the bow never loosed.
     .{ .name = "dur", .lo = 0.1, .hi = 3, .step = 0.02, .tip = "Multiplier on how long the swing takes" },
     .{ .name = "stam", .hi = 3, .step = 0.02, .tip = "Multiplier on what the swing bills in stamina" },
@@ -529,9 +529,9 @@ fn plateHas(r: usize, c: usize) bool {
 
 const TRINKET_COLS = [_]Col{
     .{ .name = "leech", .hi = 20, .step = 0.1, .tip = "Health a landed stroke gives back" },
-    .{ .name = "hpFrac", .hi = 1, .step = 0.01, .tip = "Share added to the health pool" },
+    .{ .name = "hpFrac", .hi = 1, .step = 0.01, .tip = "Share deducted from max health" },
     .{ .name = "spiritFp", .hi = 2, .step = 0.01, .tip = "Multiplier on what calling a spirit bills" },
-    .{ .name = "fpFrac", .hi = 1, .step = 0.01, .tip = "Share added to the focus pool" },
+    .{ .name = "fpFrac", .hi = 1, .step = 0.01, .tip = "Share deducted from max focus" },
     .{ .name = "boon", .hi = 20, .step = 1, .int = true, .tip = "Points of the attribute the boon grants" },
     PRICE_COL,
 };

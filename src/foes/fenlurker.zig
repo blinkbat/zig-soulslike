@@ -143,7 +143,7 @@ pub const SHOVE = foe.Push{ .light = 0.55, .heavy = 1.30 };
 const SHOVE_DECAY: f32 = 9.0;
 
 
-pub const N = 14;
+pub const N = TIP + 1;
 const ROOT = 0;
 const S0 = 1;
 const S1 = 2;
@@ -154,16 +154,15 @@ const HEAD = 6;
 const JAW = 7;
 const BARBL = 8;
 const BARBR = 9;
+const FINL = 10;
+const FINR = 11;
+const FIN_X = 0.201 * H;
 /// Rides the SKULL, not `JAW`: off the jaw it inherited the gape and put the pad 1.99 m under water at 2.84 m out.
-const TONGUE = 10;
+const TONGUE = 12;
 const TSEGS: usize = 4;
 const TIP = TONGUE + TSEGS - 1;
 const NECK = [_]usize{ S0, S1, S2, S3, S4 };
-pub const PARENT = [N]i32{ -1, ROOT, S0, S1, S2, S3, S4, HEAD, HEAD, HEAD, HEAD, TONGUE, TONGUE + 1, TONGUE + 2 };
-
-comptime {
-    std.debug.assert(TIP + 1 == N);
-}
+pub const PARENT = [N]i32{ -1, ROOT, S0, S1, S2, S3, S4, HEAD, HEAD, HEAD, HEAD, HEAD, HEAD, TONGUE, TONGUE + 1, TONGUE + 2 };
 
 const SEG: f32 = 0.185;
 
@@ -179,6 +178,7 @@ fn restPose() [N]rl.Vector3 {
     r[JAW] = v3(r[HEAD].x, r[HEAD].y - 0.030 * H, r[HEAD].z + 0.055 * H);
     r[BARBL] = v3(r[HEAD].x + 0.055 * H, r[HEAD].y - 0.010 * H, r[HEAD].z + 0.070 * H);
     r[BARBR] = v3(r[HEAD].x - 0.055 * H, r[HEAD].y - 0.010 * H, r[HEAD].z + 0.070 * H);
+    for ([_]f32{ 1, -1 }, 0..) |side, i| r[FINL + i] = mathx.addV(r[HEAD], v3(side * FIN_X, 0.01 * H, 0.028 * H));
         // AUTHORED AT FULL LENGTH AND CURLED AWAY, never telescoped: the mesh is built once off this pose.
     r[TONGUE] = v3(r[HEAD].x, r[HEAD].y - 0.038 * H, r[HEAD].z + 0.105 * H);
     for (1..TSEGS) |k| {
@@ -827,8 +827,13 @@ pub const Lurker = struct {
         heromod.setJoint(&wx, &self.rest, JAW, HEAD, rx(gape));
         const trail = -18.0 * self.swingL2 + 10.0 * react + 5.5 * mathx.sinf(self.elapsed * 2.8 + self.seed * 9.0);
         const flare = BARB_SPLAY * (1.0 + 0.55 * aim);
-        heromod.setJoint(&wx, &self.rest, BARBL, HEAD, mul(rx(trail), rz(-flare - 5.0 * self.swingL2)));
-        heromod.setJoint(&wx, &self.rest, BARBR, HEAD, mul(rx(trail), rz(flare + 5.0 * self.swingL2)));
+        heromod.setJoint(&wx, &self.rest, BARBL, HEAD, mul(rx(trail), rz(flare + 5.0 * self.swingL2)));
+        heromod.setJoint(&wx, &self.rest, BARBR, HEAD, mul(rx(trail + 9 * art.glance(self.elapsed * 1.2, self.seed) * (1 - aim)), rz(-flare - 5.0 * self.swingL2)));
+        for ([_]usize{ FINL, FINR }, [_]f32{ 1, -1 }) |fin, side| {
+            const pulse = mathx.sinf(self.elapsed * 3.1 + self.seed * 5 + side * 0.55);
+            const sweep = 9 + 32 * (1 - self.up) + 15 * self.swingL2 + 23 * react - 31 * aim + 4 * pulse;
+            heromod.setJoint(&wx, &self.rest, fin, HEAD, mul(ry(side * sweep), rz(side * (8 * aim + 5 * pulse))));
+        }
 
                 // A TELESCOPE, NOT A COIL, and one Z scale on the first tongue joint: `setJoint` translates by the rest offset
                 // AFTER the local matrix, so a scale there takes the whole chain and the tip travels straight along the skull's
@@ -1003,35 +1008,45 @@ fn buildBone(b: *Builder, i: usize, rest: [N]rl.Vector3) void {
                         // At 0.135·H the base was 0.69 m through on a creature whose skull is 0.75 m wide; sized against the HEAD instead.
             const r0 = lerpF(0.082, 0.058, t) * H;
             const r1 = lerpF(0.074, 0.052, t) * H;
-            b.addCapsule(v3(0, 0, 0), v3(0, len * 0.98, 0), r0, r1, 10, HIDE);
-            b.addCapsule(v3(0, 0.02 * len, r0 * 0.42), v3(0, len * 0.92, r1 * 0.40), r0 * 0.44, r1 * 0.42, 8, BELLY);
+            b.addCapsule(v3(0, 0, 0), v3(0, len, 0), r0, r1, 15, HIDE);
+            b.addBlob(mathx.zero3, v3(r0, r0 * 0.83, r0), 7, 15, HIDE);
+            b.addCapsule(v3(0, 0.02 * len, r0 * 0.54), v3(0, len * 0.92, r1 * 0.55), r0 * 0.51, r1 * 0.49, 12, BELLY);
+            art.plume(b, v3(0, 0, -r0 * 0.8), v3(0, 0.45 * len, -r0 * 1.95), v3(0, len * 1.16, -r1 * 2.1), v3(0.14 * r0, 0.25 * len, 0.18 * r0), HIDE_DK, SILT);
             var k: u32 = 0;
             while (k < 4) : (k += 1) {
                 const a = @as(f32, @floatFromInt(k)) / 4.0 * std.math.tau + rng.range(-0.2, 0.2);
                 b.addBlob(
                     v3(mathx.cosf(a) * r0 * 0.92, len * 0.12, mathx.sinf(a) * r0 * 0.92),
-                    v3(0.026 * H * rng.range(0.8, 1.3), 0.030 * H, 0.026 * H),
-                    5,
-                    4,
+                    v3(0.014 * H * rng.range(0.8, 1.3), 0.032 * H, 0.013 * H),
+                    6,
+                    9,
                     HIDE_LT,
                 );
             }
         },
+        FINL, FINR => {
+            const s: f32 = if (i == FINL) 1 else -1;
+            for (0..6) |j| {
+                const t = @as(f32, @floatFromInt(j)) / 5;
+                const root = v3(0, (t - 0.5) * 0.033 * H, (0.5 - t) * 0.052 * H);
+                const bow = v3(s * 0.094 * H, (0.124 * t - 0.054) * H, -0.055 * H);
+                const tip = v3(s * (0.174 - 0.108 * t) * H, (0.226 * t - 0.097) * H, (-0.117 - t * 0.127) * H);
+                art.plume(b, root, bow, tip, v3(0, 0.034 * H, 0.023 * H), HIDE_LT, SILT);
+                b.addCapsule(root, bow, 0.008 * H, 0.005 * H, 6, HIDE_DK);
+                b.addCapsule(bow, tip, 0.005 * H, 0.002 * H, 6, BELLY);
+            }
+        },
         HEAD => {
             art.mottled(b, v3(0, 0.010 * H, 0.055 * H), v3(HEAD_R * H * 0.86, 0.062 * H, 0.155 * H), 12, 26, HIDE_DK, HIDE_LT, 11);
-            for ([_]f32{ -1, 1 }) |s| {
-                for (0..5) |j| {
-                    const t = @as(f32, @floatFromInt(j)) / 4;
-                    art.plume(b, v3(s * 0.157 * H, 0, (0.10 - 0.13 * t) * H), v3(s * 0.29 * H, (0.12 * t - 0.04) * H, -0.008 * H), v3(s * (0.32 - 0.05 * t) * H, (0.18 * t - 0.06) * H, (-0.08 - t * 0.12) * H), v3(0, 0.028 * H, 0.021 * H), HIDE, SILT);
-                }
-            }
             b.addBlob(v3(0, -0.012 * H, 0.030 * H), v3(HEAD_R * H * 0.72, 0.042 * H, 0.120 * H), 9, 6, BELLY);
             b.addBlob(v3(0, 0.004 * H, 0.150 * H), v3(0.082 * H, 0.046 * H, 0.058 * H), 8, 6, HIDE_LT);
-                        // Eyes sit PROUD of the dome, the one place the relief law does not apply: sunk to y 0.048 against a crown at 0.072 they were inside the mass.
-            b.addBlob(v3(0.086 * H, 0.064 * H, 0.058 * H), v3(0.030 * H, 0.028 * H, 0.030 * H), 6, 5, EYE);
-            b.addBlob(v3(-0.084 * H, 0.063 * H, 0.056 * H), v3(0.029 * H, 0.027 * H, 0.029 * H), 6, 5, EYE);
-            b.addBlob(v3(0.094 * H, 0.050 * H, 0.010 * H), v3(0.038 * H, 0.020 * H, 0.048 * H), 6, 4, HIDE_DK);
-            b.addBlob(v3(-0.092 * H, 0.049 * H, 0.008 * H), v3(0.037 * H, 0.019 * H, 0.047 * H), 6, 4, HIDE_DK);
+            for ([_]f32{ -1, 1 }) |s| {
+                const eye = v3(s * 0.090 * H, (0.070 + s * 0.002) * H, 0.070 * H);
+                b.addBlob(mathx.addV(eye, v3(0, -0.017 * H, -0.013 * H)), v3(0.048 * H, 0.037 * H, 0.055 * H), 9, 14, HIDE_DK);
+                b.addBlob(eye, v3(0.032 * H, 0.031 * H, 0.035 * H), 9, 14, EYE);
+                b.addBlob(mathx.addV(eye, v3(-s * 0.004 * H, 0.004 * H, 0.032 * H)), v3(0.008 * H, 0.020 * H, 0.006 * H), 7, 10, rgba(3, 6, 5, 255));
+                b.addCapsule(v3(s * 0.033 * H, 0.047 * H, 0.142 * H), v3(s * 0.048 * H, 0.028 * H, 0.187 * H), 0.009 * H, 0.006 * H, 8, HIDE_DK);
+            }
             var k: u32 = 0;
             while (k < 7) : (k += 1) {
                 const x = (@as(f32, @floatFromInt(k)) - 3.0) * 0.026 * H;
@@ -1124,6 +1139,22 @@ fn buildBone(b: *Builder, i: usize, rest: [N]rl.Vector3) void {
     }
 }
 
+
+test "the cheek fans open away from the skull while the barbels clear the tongue" {
+    var l = Lurker.spawn(mathx.zero3, 0, 1, 0.3);
+    l.stageGape(0);
+    const rest = l.xf;
+    l.stageGape(1);
+    for ([_]f32{ 1, -1 }, 0..) |side, i| {
+        const tip = v3(side * 0.12 * H, 0, -0.18 * H);
+        const local = v3(side * 0.06 * H, -0.09 * H, 0.15 * H);
+        const before = foe.markOn(mul(rest[FINL + i], rl.math.matrixInvert(rest[HEAD])), tip);
+        const inv = rl.math.matrixInvert(l.xf[HEAD]);
+        const after = foe.markOn(mul(l.xf[FINL + i], inv), tip);
+        try std.testing.expect(side * (after.x - before.x) > 0.045 * H);
+        try std.testing.expect(side * foe.markOn(mul(l.xf[BARBL + i], inv), local).x > 0.12 * H);
+    }
+}
 
 test "IT IS A FOE, AND IT ANSWERS THE SHARED CONTRACT OFF ONE BODY" {
     var l = Lurker.spawn(mathx.zero3, 0, 1.0, 0.3);

@@ -3,6 +3,7 @@ const std = @import("std");
 const rl = @import("raylib");
 const gfx = @import("../gfx/gfx.zig");
 const mathx = @import("../core/mathx.zig");
+const anim = @import("../core/anim.zig");
 const combat = @import("../play/combat.zig");
 const heromod = @import("../play/hero.zig");
 const foe = @import("foe.zig");
@@ -58,8 +59,8 @@ const WRR = heromod.WRR;
 const HELD = heromod.HELD;
 
 const solePatches = [_]heromod.SolePatch{
-    .{ .bone = ANKL, .heel = 0.026 * H, .toe = 0.112 * H, .halfW = 0.062 * H, .drop = 0.022 * H },
-    .{ .bone = ANKR, .heel = 0.026 * H, .toe = 0.112 * H, .halfW = 0.062 * H, .drop = 0.022 * H },
+    .{ .bone = ANKL, .heel = 0.066 * H, .toe = 0.112 * H, .halfW = 0.083 * H, .drop = heromod.ANKLE_Y * H },
+    .{ .bone = ANKR, .heel = 0.066 * H, .toe = 0.112 * H, .halfW = 0.083 * H, .drop = heromod.ANKLE_Y * H },
 };
 
 // Sampled off `gfx`'s ladder: 54 reads ~160 on screen, a full step under the birch's 92, and the riven heartwood at 118 is the one bright thing on the body.
@@ -192,18 +193,42 @@ fn classify(sensed: f32, bearingDeg: f32, homeGap: f32, scale: f32, swipeReady: 
 
 pub const Toss = struct { from: rl.Vector3 = mathx.zero3, at: rl.Vector3 = mathx.zero3 };
 
+const Bough = struct { angle: f32, reach: f32, rise: f32, root: rl.Vector3, elbow: rl.Vector3 };
+const BOUGHS = blk: {
+    var branches: [6]Bough = undefined;
+    for (&branches, 0..) |*branch, i| {
+        const f: f32 = @floatFromInt(i);
+        const angle = f * std.math.tau / branches.len + 0.31 * @sin(f * 2.12 + 0.7);
+        const reach = (0.298 + 0.071 * @sin(f * 1.63)) * H;
+        const rise = (0.205 + 0.061 * @sin(f * 2.77 - 0.8)) * H;
+        const root = v3(@cos(angle) * 0.048 * H, 0.040 * H, @sin(angle) * 0.048 * H);
+        branch.* = .{
+            .angle = angle,
+            .reach = reach,
+            .rise = rise,
+            .root = root,
+            .elbow = v3(root.x + @cos(angle) * reach * 0.58, root.y + rise, root.z + @sin(angle) * reach * 0.58),
+        };
+    }
+    break :blk branches;
+};
+
 pub const Model = struct {
     bone: [N]rl.Mesh,
+    sprays: [BOUGHS.len]rl.Mesh,
     mat: rl.Material,
 
     pub fn init(shader: rl.Shader) Model {
-        return .{ .bone = buildBones(), .mat = gfx.material(shader, "corruptent") };
+        var sprays: [BOUGHS.len]rl.Mesh = undefined;
+        for (&sprays, 0..) |*mesh, i| mesh.* = sprayMesh(0xBA24 + i);
+        return .{ .bone = buildBones(), .sprays = sprays, .mat = gfx.material(shader, "corruptent") };
     }
     pub fn setShader(self: *Model, sh: rl.Shader) void {
         self.mat.shader = sh;
     }
     pub fn draw(self: *const Model, e: *const Ent) void {
         for (0..HELD) |i| rl.drawMesh(self.bone[i], self.mat, e.xf[i]);
+        for (self.sprays, e.sprayXf) |mesh, xf| rl.drawMesh(mesh, self.mat, xf);
     }
 };
 
@@ -264,6 +289,8 @@ pub const Ent = struct {
     aiRng: mathx.Rng = mathx.Rng.init(2),
 
     xf: [N]rl.Matrix = undefined,
+    sprayXf: [BOUGHS.len]rl.Matrix = undefined,
+    pendulum: [BOUGHS.len]anim.Spring = @splat(.{}),
     rest: [N]rl.Vector3 = REST,
 
     pub fn spawn(home: rl.Vector3, faceYaw: f32, scale: f32, seed: f32) Ent {
@@ -446,6 +473,11 @@ pub const Ent = struct {
         heromod.advanceGait(&self.phase, &self.moving, &self.fwdB, &self.latB, &self.speedS, dt, movedDist / self.scale, moveSpeed, moveYaw, self.facing);
         if (self.sweeping() and self.crossed(self.clock().?.wind, dt)) sfx.world(.wood_swing, self.pos);
         self.motion.tick(self.strokeTarget(), self.stunAmount(), dt);
+        const force = -19 * self.motion.body + 43 * self.shudder() + 21 * self.motion.reaction;
+        for (&self.pendulum, 0..) |*spring, i| {
+            const f: f32 = @floatFromInt(i);
+            _ = spring.step(force, 135 + 34 * f, 0.38, dt);
+        }
         self.pose();
 
         if (self.impactAt()) |at| {
@@ -627,9 +659,9 @@ pub const Ent = struct {
         const shud = self.shudder();
 
         var wx: [N]rl.Matrix = undefined;
-        const pelvY = if (dead) lerpF(hipY, hipY * 0.70, dk) else hipY + pel.bob - pel.dip;
+        const pelvY = if (dead) lerpF(hipY, hipY * 0.70, dk) else hipY + pel.bob - pel.dip - 0.004 * H * (1 - m);
         wx[ROOT] = heromod.rootChain(fs, .{
-            .roll = creak * 0.5 + lumber * 0.4 + 7.0 * dk,
+            .roll = lumber * 0.4 + 7.0 * dk,
             .pitch = leanX,
             .prot = pel.prot,
             .sway = pel.sway,
@@ -637,13 +669,18 @@ pub const Ent = struct {
             .lift = sink,
         }, facingDeg, self.pos);
         if (!dead) {
-            heromod.legPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
+            heromod.foeLegPair(&wx, &self.rest, self.pos.y, self.phase, m, 0, self.fwdB, self.latB, solePatches);
         } else {
-            heromod.deadLegs(&wx, self.rest, dk);
+            heromod.deadLegs(&wx, self.rest, solePatches, self.pos.y + sink, self.facing, dk);
         }
         self.poseUpper(&wx, waist, stun, dk, pel.prot, lumber, creak, shud, shaking);
         wx[HELD] = wx[WRR];
         heromod.deflectUpper(&wx, self.deflect.spring.v, self.facing, false);
+        for (BOUGHS, &self.sprayXf, self.pendulum) |branch, *xf, spring| {
+            const drift = mathx.sinf(self.elapsed * 1.73 + self.seed * 4 + branch.angle) * (3 + 5 * m) * (1 - dk);
+            const sway = rz(drift + spring.v * 0.48 * mathx.cosf(branch.angle));
+            xf.* = mathx.placeAt(branch.elbow, mul(rx(spring.v + drift), sway), wx[CROWN]);
+        }
         self.xf = wx;
     }
 
@@ -656,10 +693,10 @@ pub const Ent = struct {
         const load = if (shaking) 0 else self.motion.load;
         const drive = if (shaking) 0 else self.motion.drive;
 
-        setLocal(wx, SPINE, rest, mul3(rx(waist * 0.38), ry(-0.25 * prot - 16.0 * sw), rz(lean * 0.4 + creak * 0.5 - 0.3 * lumber + 3.0 * shud)));
+        setLocal(wx, SPINE, rest, mul3(rx(waist * 0.38), ry(-0.25 * prot - 16.0 * sw), rz(lean * 0.4 + creak - 0.3 * lumber + 3.0 * shud)));
         setLocal(wx, CHEST, rest, mul3(rx(waist * 0.62), ry(-0.4 * prot - 22.0 * sw), rz(lean * 0.3 + creak * 0.4 - 0.2 * lumber + 5.0 * shud)));
         setLocal(wx, NECK, rest, mul3(rx(-7.0 * drive + 6.0 * dk - 5.0 * stun - 10.0 * shud), ry(-6.0 * sw), rz(2.0 * shud)));
-        setLocal(wx, CROWN, rest, mul3(rx(-14.0 * drive + 11.0 * dk - 22.0 * stun - 18.0 * shud), ry(-0.3 * prot - 8.0 * sw), rz(lean + creak + 9.0 * shud + 3.0 * art.glance(self.elapsed * 0.32, self.seed) * (1 - dk))));
+        setLocal(wx, CROWN, rest, mul3(rx(-14.0 * drive + 11.0 * dk - 22.0 * stun - 18.0 * shud), ry(-0.3 * prot - 8.0 * sw + 4 * art.glance(self.elapsed * 0.32 - 0.22, self.seed) * (1 - dk)), rz(lean + creak + 9.0 * shud + 3.0 * art.glance(self.elapsed * 0.32, self.seed) * (1 - dk))));
 
         const armStun = -30.0 * stun;
         const swing = -6.0 * heromod.armSwing(self.phase) * m * @abs(self.fwdB);
@@ -755,10 +792,10 @@ fn buildBones() [N]rl.Mesh {
     mesh[NECK] = boleMesh(0.070, 0.060, -0.106, 0xE103);
     mesh[CROWN] = crownMesh();
     mesh[HIPL] = boughMesh(1.0, heromod.SEG_THIGH, 0.074, 0.058, 0xE104);
-    mesh[KNEEL] = boughMesh(1.0, heromod.SEG_SHANK, 0.056, 0.044, 0xE105);
+    mesh[KNEEL] = boughMesh(1.0, heromod.SEG_SHANK - 0.028, 0.056, 0.036, 0xE105);
     mesh[ANKL] = rootFootMesh(1.0);
     mesh[HIPR] = boughMesh(-1.0, heromod.SEG_THIGH, 0.074, 0.058, 0xE106);
-    mesh[KNEER] = boughMesh(-1.0, heromod.SEG_SHANK, 0.056, 0.044, 0xE107);
+    mesh[KNEER] = boughMesh(-1.0, heromod.SEG_SHANK - 0.028, 0.056, 0.036, 0xE107);
     mesh[ANKR] = rootFootMesh(-1.0);
     mesh[SHL] = boughMesh(1.0, heromod.SEG_UPARM, 0.062, 0.050, 0xE108);
     mesh[ELL] = boughMesh(1.0, heromod.SEG_FOREARM, 0.050, 0.038, 0xE109);
@@ -770,19 +807,21 @@ fn buildBones() [N]rl.Mesh {
 }
 
 /// Bark relief is a few PERCENT of the mass, sunk most of the way in — ridges running WITH the grain, never round it.
-fn ridges(b: *Builder, rng: *mathx.Rng, len: f32, r: f32, n: u32) void {
+fn ridges(b: *Builder, rng: *mathx.Rng, tip: rl.Vector3, r0: f32, r1: f32, n: u32) void {
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         const a = rng.angle();
-        const y0 = -len * H * rng.range(0.02, 0.60);
-        const y1 = y0 - len * H * rng.range(0.20, 0.38);
-        const rr = r * H * 0.94;
+        const u = rng.range(0.02, 0.42);
+        const v = u + rng.range(0.24, 0.54);
+        const turn = a + rng.signed() * 0.19;
+        const start = mathx.lerpF(r0, r1, u) * H;
+        const end = mathx.lerpF(r0, r1, v) * H;
         b.addCapsule(
-            v3(mathx.cosf(a) * rr, y0, mathx.sinf(a) * rr),
-            v3(mathx.cosf(a + rng.signed() * 0.12) * rr, y1, mathx.sinf(a + rng.signed() * 0.12) * rr),
-            0.0042 * H,
-            0.0030 * H,
-            4,
+            mathx.addV(mathx.scaleV(tip, u), v3(@cos(a) * start * 0.96, 0, @sin(a) * start * 0.96)),
+            mathx.addV(mathx.scaleV(tip, v), v3(@cos(turn) * end * 0.96, 0, @sin(turn) * end * 0.96)),
+            0.078 * start,
+            0.054 * end,
+            7,
             if (rng.float() < 0.4) BARK_LT else BARK_DK,
         );
     }
@@ -793,7 +832,7 @@ fn boleMesh(rTop: f32, rBot: f32, len: f32, seed: u64) rl.Mesh {
     var rng = mathx.Rng.init(seed);
     b.setMat(.bark);
     b.addCapsule(v3(0, 0, 0), v3(0, -len * H, 0), rTop * H, rBot * H, 12, BARK);
-    ridges(&b, &rng, @abs(len), rBot, 9);
+    ridges(&b, &rng, v3(0, -len * H, 0), rTop, rBot, 12);
     return b.toMesh();
 }
 
@@ -806,7 +845,7 @@ fn trunkMesh() rl.Mesh {
     }
     b.addCapsule(v3(0, -0.016 * H, 0), v3(0, 0.058 * H, 0), 0.122 * H, 0.104 * H, 13, BARK);
     b.addCapsule(v3(0, 0.058 * H, 0), v3(0, 0.082 * H, -0.006 * H), 0.104 * H, 0.074 * H, 12, BARK_LIVE);
-    ridges(&b, &rng, 0.090, 0.120, 16);
+    ridges(&b, &rng, v3(0, 0.082 * H, 0), 0.118, 0.097, 16);
 
     b.setMat(.wood);
         // A SPLIT IS BUILT ADDITIVELY — nothing sunk inside the bole is ever seen: the pale strip sits 3% proud of the 0.122 bole and the two bark lips 7%.
@@ -833,13 +872,30 @@ fn trunkMesh() rl.Mesh {
     return b.toMesh();
 }
 
+fn sprayMesh(seed: u64) rl.Mesh {
+    var b = Builder.figure();
+    b.setMat(.plant);
+    var rng = mathx.Rng.init(seed);
+    for (0..3) |n| {
+        const at = v3(rng.signed() * 0.051 * H, -rng.range(0.063, 0.14) * H, rng.signed() * 0.041 * H);
+        const bend = mathx.addV(mathx.scaleV(at, 0.55), v3(0.018 * H, 0, 0.008 * H));
+        b.addCapsule(mathx.zero3, bend, 0.006 * H, 0.004 * H, 6, BARK_DK);
+        b.addCapsule(bend, at, 0.004 * H, 0.003 * H, 6, BARK_DK);
+        const drop = mathx.addV(at, v3(rng.signed() * 0.052 * H, -rng.range(0.022, 0.095) * H, -0.044 * H));
+        art.plume(&b, mathx.zero3, bend, drop, v3(0.027 * H, 0.003 * H, 0.016 * H), CANKER, if (n == 1) BARK_LIVE else rgba(71, 69, 22, 255));
+        b.addBlob(at, v3(0.017 * H, 0.022 * H, 0.017 * H), 6, 9, ACORN_SHELL);
+        b.addBlob(v3(at.x, at.y + 0.018 * H, at.z), v3(0.018 * H, 0.009 * H, 0.018 * H), 5, 9, ACORN_CUP);
+    }
+    return b.toMesh();
+}
+
 fn crownMesh() rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(0xEC0E);
     b.setMat(.bark);
     b.addCapsule(v3(0, -0.062 * H, 0), v3(0, 0.052 * H, 0), 0.078 * H, 0.086 * H, 12, BARK);
     b.addBlob(v3(0, 0.010 * H, 0.008 * H), v3(0.086 * H, 0.062 * H, 0.080 * H), 8, 8, BARK);
-    ridges(&b, &rng, 0.100, 0.082, 11);
+    ridges(&b, &rng, v3(0, -0.067 * H, 0), 0.082, 0.078, 11);
 
     b.setMat(.wood);
     b.addBlob(v3(0, 0.054 * H, 0), v3(0.062 * H, 0.012 * H, 0.058 * H), 6, 9, HEARTWOOD);
@@ -858,37 +914,23 @@ fn crownMesh() rl.Mesh {
     }
 
     b.setMat(.bark);
-    var tips: [6]rl.Vector3 = undefined;
-    var boughs: u32 = 0;
-    while (boughs < 6) : (boughs += 1) {
-        const a = std.math.tau * @as(f32, @floatFromInt(boughs)) / 6.0 + rng.signed() * 0.34;
-        const reach = rng.range(0.21, 0.35) * H;
-        const rise = rng.range(0.15, 0.26) * H;
-        const root = v3(mathx.cosf(a) * 0.048 * H, 0.040 * H, mathx.sinf(a) * 0.048 * H);
-        propwood.deadLimbTinted(&b, &rng, root, a, reach, rise, 0.034 * H, 3, if (boughs & 1 == 0) BARK else BARK_LIVE, SPLINTER);
-        tips[boughs] = v3(root.x + mathx.cosf(a) * reach * 0.58, root.y + rise, root.z + mathx.sinf(a) * reach * 0.58);
-    }
-
-    b.setMat(.plant);
-    for (tips) |tip| {
-        var n: u32 = 0;
-        while (n < 3) : (n += 1) {
-            const at = mathx.addV(tip, v3(rng.signed() * 0.048 * H, -rng.range(0.042, 0.123) * H, rng.signed() * 0.041 * H));
-            b.addCapsule(tip, at, 0.006 * H, 0.003 * H, 6, BARK_DK);
-            const bend = mathx.lerpV(tip, at, 0.55);
-            const drop = mathx.addV(at, v3(rng.signed() * 0.052 * H, -rng.range(0.022, 0.095) * H, -0.044 * H));
-            art.plume(&b, tip, bend, drop, v3(0.027 * H, 0.003 * H, 0.016 * H), CANKER, if (n == 1) BARK_LIVE else rgba(71, 69, 22, 255));
-            b.addBlob(at, v3(0.017 * H, 0.022 * H, 0.017 * H), 5, 7, ACORN_SHELL);
-            b.addBlob(v3(at.x, at.y + 0.018 * H, at.z), v3(0.018 * H, 0.009 * H, 0.018 * H), 4, 7, ACORN_CUP);
-        }
+    art.ruff(&b, v3(0, -0.034 * H, 0), 0.047 * H, 0.056 * H, ROT, CANKER, .{ .count = 19, .seed = 0xECD, .reach = 0.071 * H, .fall = 0.176 * H, .width = 0.024 * H, .sweep = 0.8 });
+    for (BOUGHS, 0..) |branch, i| {
+        propwood.deadLimbTinted(&b, &rng, branch.root, branch.angle, branch.reach, branch.rise, 0.034 * H, 3, if (i & 1 == 0) BARK else BARK_LIVE, SPLINTER);
     }
 
     b.setMat(.plain);
     inline for (.{ -1.0, 1.0 }) |side| {
+        const brow = v3(side * 0.054 * H, (0.036 + side * 0.006) * H, 0.068 * H);
+        b.addCapsule(v3(side * 0.007 * H, 0.017 * H, 0.084 * H), brow, 0.009 * H, 0.016 * H, 9, BARK_DK);
+        b.addCapsule(brow, v3(side * 0.069 * H, 0.069 * H, 0.043 * H), 0.016 * H, 0.009 * H, 8, BARK_LT);
+        b.addCapsule(v3(side * 0.054 * H, -0.009 * H, 0.062 * H), v3(side * 0.018 * H, -0.030 * H, 0.082 * H), 0.013 * H, 0.006 * H, 8, BARK_LT);
         b.addBlob(v3(side * 0.036 * H, 0.006 * H, 0.079 * H), v3(0.024 * H, 0.022 * H, 0.014 * H), 6, 7, KNOTHOLE);
         b.addBlob(v3(side * 0.036 * H, 0.006 * H, 0.089 * H), v3(0.014 * H, 0.013 * H, 0.008 * H), 5, 7, EYE);
     }
-    b.addCapsule(v3(-0.030 * H, -0.038 * H, 0.066 * H), v3(0.030 * H, -0.042 * H, 0.066 * H), 0.014 * H, 0.011 * H, 6, KNOTHOLE);
+    const split = v3(0.005 * H, -0.039 * H, 0.081 * H);
+    b.addCapsule(v3(-0.036 * H, -0.028 * H, 0.073 * H), split, 0.005 * H, 0.010 * H, 9, KNOTHOLE);
+    b.addCapsule(split, v3(0.032 * H, -0.033 * H, 0.074 * H), 0.010 * H, 0.004 * H, 8, KNOTHOLE);
     return b.toMesh();
 }
 
@@ -904,7 +946,7 @@ fn boughMesh(side: f32, len: f32, rTop: f32, rBot: f32, seed: u64) rl.Mesh {
     b.addCapsule(knee, tip, (rTop + rBot) * 0.5 * H, rBot * H, 10, tone);
     b.addBlob(v3(0, 0.005 * H, 0), v3(rTop * 1.20 * H, rTop * 1.06 * H, rTop * 1.20 * H), 7, 6, tone);
     b.addBlob(knee, v3(rTop * 1.10 * H, rTop * 0.96 * H, rTop * 1.10 * H), 6, 6, BARK_LT);
-    ridges(&b, &rng, len, rBot, 7);
+    ridges(&b, &rng, tip, rTop, rBot, 9);
     return b.toMesh();
 }
 
@@ -936,13 +978,15 @@ fn rootFootMesh(side: f32) rl.Mesh {
     var b = Builder.figure();
     var rng = mathx.Rng.init(if (side > 0) @as(u64, 0xE00F) else 0xE010);
     b.setMat(.bark);
-    b.addBlob(v3(0, 0.008 * H, 0.014 * H), v3(0.066 * H, 0.036 * H, 0.080 * H), 8, 7, BARK);
+    b.addBlob(v3(0, 0, 0.014 * H), v3(0.066 * H, heromod.ANKLE_Y * H, 0.080 * H), 9, 13, BARK);
     var i: u32 = 0;
     while (i < 6) : (i += 1) {
-        const a = rng.range(-1.3, 1.3) + (if (side > 0) @as(f32, 0.25) else @as(f32, -0.25));
-        const toe = v3(mathx.sinf(a) * 0.074 * H, -0.016 * H, mathx.cosf(a) * 0.092 * H);
-        b.addCapsule(v3(0, 0.006 * H, 0.010 * H), toe, 0.016 * H, 0.007 * H, 6, BARK_DK);
-        b.addBlob(toe, v3(0.009 * H, 0.007 * H, 0.009 * H), 4, 5, ROT);
+        const a = -1.27 + @as(f32, @floatFromInt(i)) * 0.51 + rng.signed() * 0.13 + side * 0.09;
+        const toe = v3(mathx.sinf(a) * 0.071 * H, (0.012 - heromod.ANKLE_Y) * H, mathx.cosf(a) * 0.098 * H);
+        const arch = v3(toe.x * 0.91 + rng.signed() * 0.01 * H, rng.range(0.002, 0.017) * H, toe.z * 0.79);
+        b.addCapsule(v3(0, 0.018 * H, 0.010 * H), arch, 0.018 * H, 0.013 * H, 8, BARK_DK);
+        b.addCapsule(arch, toe, 0.013 * H, 0.011 * H, 8, BARK_LT);
+        b.addBlob(toe, v3(0.012 * H, 0.012 * H, 0.014 * H), 5, 8, ROT);
     }
     return b.toMesh();
 }
@@ -955,6 +999,31 @@ pub fn acornModel(shader: rl.Shader) rl.Model {
     b.addBlob(v3(0, ACORN_R * 0.95, 0), v3(ACORN_R * 1.05, ACORN_R * 0.45, ACORN_R * 1.05), 5, 8, ACORN_CUP);
     b.addCapsule(v3(0, ACORN_R * 1.2, 0), v3(0, ACORN_R * 1.7, 0), ACORN_R * 0.14, ACORN_R * 0.08, 5, ACORN_CUP);
     return b.toModel(shader);
+}
+
+test "ent root pads reach the soil and hanging sprays stay attached through the volley" {
+    for ([_]f32{ wf.FOE_SCALE_LO, 1, wf.FOE_SCALE_HI }) |size| {
+        var e = Ent.spawn(v3(0, 0.7, 0), 0, size, 0.33);
+        for (solePatches) |patch| {
+            const low = heromod.soleDepth(&e.xf, &.{patch});
+            try std.testing.expectApproxEqAbs(e.pos.y, low, 0.008 * size);
+        }
+        e.debugShake();
+        var peak: f32 = 0;
+        var reverse: f32 = 0;
+        var gap: f32 = 0;
+        for (0..170) |_| {
+            _ = e.update(1.0 / 60.0, v3(0, 0.7, 9), 100, .{});
+            peak = @max(peak, e.pendulum[0].v);
+            reverse = @min(reverse, e.pendulum[0].v);
+            gap = @max(gap, @abs(e.pendulum[0].v - e.pendulum[5].v));
+            for (BOUGHS, e.sprayXf) |branch, xf| {
+                const at = foe.markOn(e.xf[CROWN], branch.elbow);
+                try std.testing.expect(mathx.lenV(mathx.subV(foe.markOn(xf, mathx.zero3), at)) < 0.0001);
+            }
+        }
+        try std.testing.expect(peak > 10 and reverse < -10 and gap > 2);
+    }
 }
 
 test "the pick is positional: sweep in reach, shake at range, and the crown is telegraphed once" {
